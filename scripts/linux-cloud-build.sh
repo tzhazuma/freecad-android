@@ -158,15 +158,24 @@ gl4es_coin() {
   if [ ! -f "$PREFIX/include/boost/iostreams/categories.hpp" ] || [ ! -f "$PREFIX/lib/libboost_iostreams.a" ]; then
     echo "== [gl4es-coin] Boost full headers + iostreams =="
     BOOST_SRC="$(ls -d "$SRC"/boost-1.86.0* 2>/dev/null | head -1 || true)"
-    if [ -z "$BOOST_SRC" ] || [ ! -d "$BOOST_SRC/boost" ]; then
+    if [ -z "$BOOST_SRC" ] || [ ! -d "$BOOST_SRC/libs" ]; then
       [ -f "$DL/boost.tar.gz" ] || curl -L --fail --retry 3 -o "$DL/boost.tar.gz" \
         "https://github.com/boostorg/boost/releases/download/boost-1.86.0/boost-1.86.0-cmake.tar.gz"
       tar -xzf "$DL/boost.tar.gz" -C "$SRC"
       BOOST_SRC="$(ls -d "$SRC"/boost-1.86.0* 2>/dev/null | head -1)"
     fi
-    [ -d "$BOOST_SRC/boost" ] || { echo "ERROR: boost header dir not found under $BOOST_SRC"; exit 1; }
     mkdir -p "$PREFIX/include"
-    cp -a "$BOOST_SRC/boost" "$PREFIX/include/"
+    if [ -d "$BOOST_SRC/boost" ]; then
+      cp -a "$BOOST_SRC/boost" "$PREFIX/include/"
+    elif [ -d "$BOOST_SRC/libs" ]; then
+      # the -cmake release archive keeps headers per library under libs/*/include/boost
+      find "$BOOST_SRC/libs" -type d -name include -print0 | while IFS= read -r -d '' d; do
+        cp -a "$d/." "$PREFIX/include/" 2>/dev/null || true
+      done
+    else
+      echo "ERROR: boost source not usable under $BOOST_SRC"; exit 1
+    fi
+    [ -f "$PREFIX/include/boost/iostreams/categories.hpp" ] || { echo "ERROR: boost/iostreams headers missing after copy"; exit 1; }
     if [ ! -f "$PREFIX/lib/libboost_iostreams.a" ]; then
       rm -rf "$BUILD/boost-io-arm64-v8a"
       "$CMAKE_BIN" -G Ninja -S "$BOOST_SRC" -B "$BUILD/boost-io-arm64-v8a" \
