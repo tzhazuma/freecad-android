@@ -151,6 +151,34 @@ gl4es_coin() {
       cp -rn "$SRC/GLU-master/include/GL/"* "$PREFIX/include/GL/" 2>/dev/null || true
     fi
   fi
+  # Boost: the first boost cmake install only copied headers of the 4 compiled libs
+  # (program_options/regex/thread/date_time), but FreeCAD includes other header-only
+  # Boost components (e.g. boost/iostreams/categories.hpp in src/Base/Reader.h).
+  # Install the full header tree and build libboost_iostreams as well.
+  if [ ! -f "$PREFIX/include/boost/iostreams/categories.hpp" ] || [ ! -f "$PREFIX/lib/libboost_iostreams.a" ]; then
+    echo "== [gl4es-coin] Boost full headers + iostreams =="
+    BOOST_SRC="$(ls -d "$SRC"/boost-1.86.0* 2>/dev/null | head -1 || true)"
+    if [ -z "$BOOST_SRC" ] || [ ! -d "$BOOST_SRC/boost" ]; then
+      [ -f "$DL/boost.tar.gz" ] || curl -L --fail --retry 3 -o "$DL/boost.tar.gz" \
+        "https://github.com/boostorg/boost/releases/download/boost-1.86.0/boost-1.86.0-cmake.tar.gz"
+      tar -xzf "$DL/boost.tar.gz" -C "$SRC"
+      BOOST_SRC="$(ls -d "$SRC"/boost-1.86.0* 2>/dev/null | head -1)"
+    fi
+    [ -d "$BOOST_SRC/boost" ] || { echo "ERROR: boost header dir not found under $BOOST_SRC"; exit 1; }
+    mkdir -p "$PREFIX/include"
+    cp -a "$BOOST_SRC/boost" "$PREFIX/include/"
+    if [ ! -f "$PREFIX/lib/libboost_iostreams.a" ]; then
+      rm -rf "$BUILD/boost-io-arm64-v8a"
+      "$CMAKE_BIN" -G Ninja -S "$BOOST_SRC" -B "$BUILD/boost-io-arm64-v8a" \
+        -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" \
+        -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DBUILD_SHARED_LIBS=OFF -DBOOST_INCLUDE_LIBRARIES="iostreams" -DBOOST_RUNTIME_LINK=ON \
+        > "$WORK/log-boost-io-conf.txt" 2>&1 || { log_tail "$WORK/log-boost-io-conf.txt" 60; exit 1; }
+      "$CMAKE_BIN" --build "$BUILD/boost-io-arm64-v8a" --target install -j"$JOBS" > "$WORK/log-boost-io-make.txt" 2>&1 || { log_tail "$WORK/log-boost-io-make.txt" 80; exit 1; }
+    fi
+    echo "boost headers: $(ls "$PREFIX/include/boost/iostreams/categories.hpp") iostreams: $(ls "$PREFIX/lib/libboost_iostreams.a" 2>/dev/null || echo static-or-missing)"
+  fi
+
   # HarfBuzz (freecad SetupFreeType requires libharfbuzz + include/harfbuzz/hb.h)
   if [ ! -f "$PREFIX/lib/libharfbuzz.a" ] && [ ! -f "$PREFIX/lib/libharfbuzz.so" ]; then
     echo "== [gl4es-coin] HarfBuzz 10.0.1 =="
