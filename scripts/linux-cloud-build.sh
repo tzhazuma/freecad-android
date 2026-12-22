@@ -142,6 +142,15 @@ deps() {
 
 # ─────────────────────────────────────────────────────────────────────────────
 gl4es_coin() {
+  # FreeCAD's SetupOpenGL (find_package(OpenGL)) needs GL/gl.h + GL/glu.h in the prefix
+  # (OPENGL_INCLUDE_DIR); provide gl4es' GL headers and GLU headers there.
+  if [ -d "$SRC/gl4es-master/include/GL" ]; then
+    mkdir -p "$PREFIX/include"
+    cp -rf "$SRC/gl4es-master/include/GL" "$PREFIX/include/"
+    if [ -d "$SRC/GLU-master/include/GL" ]; then
+      cp -rn "$SRC/GLU-master/include/GL/"* "$PREFIX/include/GL/" 2>/dev/null || true
+    fi
+  fi
   if [ -f "$PREFIX/lib/libCoin.so" ] && [ -f "$PREFIX/lib/libGLU.so" ] && [ -f "$PREFIX/lib/libGL.so" ] && [ -d "$SRC/gl4es-master" ]; then
     echo "== [gl4es-coin] Coin/GLU/gl4es already installed, skipping =="
     ls -la "$PREFIX/lib/libCoin"* 2>/dev/null || true
@@ -362,6 +371,7 @@ fc_config() {
     [ -e "$p" ] || { echo "missing required path: $p"; exit 1; }
   done
   rm -rf "$FC_BUILD"; mkdir -p "$FC_BUILD"
+  set +e
   "$CMAKE_BIN" -S "$FC_SRC" -B "$FC_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS="-I$SRC/gl4es-master/include -I$SRC/GLU-master/include" \
@@ -445,6 +455,7 @@ fc_config() {
     -DCOIN_INSTALL=OFF \
     > "$WORK/log-fc-configure.txt" 2>&1
   rc=$?
+  set -e
   grep -E "Could NOT find|CMake Error|missing|FATAL|Configuring done|Generating done" "$WORK/log-fc-configure.txt" | tail -40 || true
   if [ $rc -ne 0 ]; then log_tail "$WORK/log-fc-configure.txt" 120; exit $rc; fi
   echo "configure OK"
