@@ -60,3 +60,6 @@ android-app/app/src/main/assets/pylib/
 # most of them, but versioned names such as libpython3.11.so.1.0 slipped through
 # and added 19 MB to the commit.
 android-app/jniLibs/
+
+# Linux GitHub Actions build workspace
+/work/

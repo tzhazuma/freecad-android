@@ -1,0 +1,278 @@
+name: Build FreeCAD Android GUI APK (upstream tag)
+
+on:
+  workflow_dispatch:
+    inputs:
+      freecad_ref:
+        description: "FreeCAD upstream release tag/ref (default 26.3)"
+        required: true
+        default: "26.3"
+      release_tag:
+        description: "GitHub release tag to publish (fresh tag, e.g. v26.3-android)"
+        required: true
+        default: "v26.3-android"
+      publish_release:
+        description: "Publish the GitHub release if the APK is built and verified"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-freecad-android-${{ github.event.inputs.release_tag || 'v26.3-android' }}
+  cancel-in-progress: false
+
+env:
+  WORK: ${{ github.workspace }}/work
+  FREECAD_REF: ${{ github.event.inputs.freecad_ref || '26.3' }}
+  RELEASE_TAG: ${{ github.event.inputs.release_tag || 'v26.3-android' }}
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/28.2.13676358
+  JOBS: "4"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android/sdk/system-images /opt/ghc /usr/share/dotnet \
+            /usr/local/share/boost /opt/microsoft /usr/local/share/powershell \
+            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift 2>/dev/null || true
+          (sudo fallocate -l 8G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2) || true
+          df -h /
+          free -h
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Install apt packages and Android NDK 28.2.13676358
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build cmake bison flex gperf gettext autoconf automake \
+            libtool pkg-config libx11-dev libxext-dev libxrender-dev libxi-dev python3-venv \
+            unzip zip ccache patchelf >/dev/null
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+            "$SDKM" "ndk;28.2.13676358" "platforms;android-35" "build-tools;35.0.0" 2>&1 | tail -5
+          fi
+          ls "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+          cmake --version | head -1; ninja --version; java -version 2>&1 | head -1
+
+      - name: Gradle Maven mirror init script
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/maven-mirror.gradle ~/.gradle/init.d/maven-mirror.gradle
+
+      # ── Qt 6.8.3 ────────────────────────────────────────────────────────────
+      - name: Restore Qt 6.8.3 cache
+        id: qt_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.WORK }}/Qt
+          key: qt-683-linux-v1
+          restore-keys: qt-683-linux-
+
+      - name: Install Qt 6.8.3 if not cached
+        if: steps.qt_restore.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv /opt/aqt
+          /opt/aqt/bin/pip -q install aqtinstall
+          /opt/aqt/bin/aqt list-qt linux desktop --arch 6.8.3 || true
+          /opt/aqt/bin/aqt install-qt linux desktop 6.8.3 linux_gcc_64 -O "$WORK/Qt" 2>&1 | tail -3
+          /opt/aqt/bin/aqt install-qt linux android 6.8.3 android_arm64_v8a -O "$WORK/Qt" 2>&1 | tail -3
+          ls "$WORK/Qt/6.8.3"
+          ls "$WORK/Qt/6.8.3/android_arm64_v8a/lib/cmake/Qt6/Qt6Config.cmake" "$WORK/Qt/6.8.3/gcc_64/libexec/moc"
+          /opt/aqt/bin/aqt list-qt linux android --modules 6.8.3 android_arm64_v8a | head -40 || true
+          find "$WORK/Qt/6.8.3/android_arm64_v8a" -maxdepth 2 -type d | head -40
+
+      - name: Save Qt cache
+        if: steps.qt_restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.WORK }}/Qt
+          key: qt-683-linux-v1
+
+      # ── dependencies ────────────────────────────────────────────────────────
+      - name: Restore deps/coin cache
+        id: deps_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.WORK }}/prefix/arm64-v8a
+            ${{ env.WORK }}/src/gl4es-master
+            ${{ env.WORK }}/src/GLU-master
+            ${{ env.WORK }}/src/coin
+            ${{ env.WORK }}/gl-stubs
+          key: freecad-deps-coin-arm64-v1
+          restore-keys: freecad-deps-coin-arm64-
+
+      - name: "Stage: deps (FreeType, OCCT 7.9.3, ICU, Boost, Xerces-C, yaml-cpp)"
+        run: bash scripts/linux-cloud-build.sh deps
+
+      - name: "Stage: gl4es + GLU + Coin3D"
+        run: bash scripts/linux-cloud-build.sh gl4es-coin
+
+      - name: Save deps/coin cache
+        if: steps.deps_restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.WORK }}/prefix/arm64-v8a
+            ${{ env.WORK }}/src/gl4es-master
+            ${{ env.WORK }}/src/GLU-master
+            ${{ env.WORK }}/src/coin
+            ${{ env.WORK }}/gl-stubs
+          key: freecad-deps-coin-arm64-v1
+
+      # ── Python 3.11 ─────────────────────────────────────────────────────────
+      - name: Restore Python 3.11 cache
+        id: py_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.WORK }}/prefix/py311-arm64-v8a
+            ${{ env.WORK }}/host-py311
+          key: freecad-py311-arm64-v1
+          restore-keys: freecad-py311-arm64-
+
+      - name: "Stage: Python 3.11.9 host + Android cross"
+        run: bash scripts/linux-cloud-build.sh python
+
+      - name: Save Python 3.11 cache
+        if: steps.py_restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.WORK }}/prefix/py311-arm64-v8a
+            ${{ env.WORK }}/host-py311
+          key: freecad-py311-arm64-v1
+
+      # ── FreeCAD source ──────────────────────────────────────────────────────
+      - name: Restore FreeCAD source cache
+        id: src_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.WORK }}/src/FreeCAD
+          key: freecad-src-${{ env.FREECAD_REF }}-v1
+          restore-keys: freecad-src-${{ env.FREECAD_REF }}-
+
+      - name: "Stage: FreeCAD source (${{ env.FREECAD_REF }}) + 04/05 patches"
+        run: bash scripts/linux-cloud-build.sh fc-src
+
+      - name: Save FreeCAD source cache
+        if: steps.src_restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.WORK }}/src/FreeCAD
+          key: freecad-src-${{ env.FREECAD_REF }}-v1
+
+      # ── FreeCAD configure + build ───────────────────────────────────────────
+      - name: Restore FreeCAD build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.WORK }}/build/freecad
+            ${{ env.WORK }}/shim
+          key: freecad-build-${{ env.FREECAD_REF }}-v1-${{ github.run_id }}
+          restore-keys: freecad-build-${{ env.FREECAD_REF }}-v1-
+
+      - name: "Stage: FreeCAD configure (Qt 6.8.3 + Python 3.11)"
+        run: bash scripts/linux-cloud-build.sh fc-config
+
+      - name: "Stage: FreeCAD build"
+        run: bash scripts/linux-cloud-build.sh fc-build
+
+      - name: Save FreeCAD build cache (even on failure for resume)
+        if: always() && hashFiles('work/build/freecad/build.ninja') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.WORK }}/build/freecad
+            ${{ env.WORK }}/shim
+          key: freecad-build-${{ env.FREECAD_REF }}-v1-${{ github.run_id }}
+
+      # ── staging + APK ───────────────────────────────────────────────────────
+      - name: "Stage: stage APK assets/jniLibs"
+        if: success()
+        run: bash scripts/linux-cloud-build.sh stage
+
+      - name: "Stage: Gradle assembleDebug + verify"
+        if: success()
+        run: bash scripts/linux-cloud-build.sh apk
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p "$WORK/out/logs"
+          cp "$WORK"/log-*.txt "$WORK/out/logs/" 2>/dev/null || true
+          cp "$WORK/freecad-commit.txt" "$WORK/out/logs/" 2>/dev/null || true
+          echo "WORK_SIZE:"; du -sh "$WORK"/* 2>/dev/null | sort -h | tail -12 || true
+
+      - name: Upload logs artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: freecad-26.3-build-logs-${{ github.run_id }}
+          path: |
+            work/out/logs
+            work/out/badging.txt
+            work/out/apk-contents.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload APK artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FreeCAD-${{ env.FREECAD_REF }}-android-arm64
+          path: |
+            work/out/FreeCAD-${{ env.FREECAD_REF }}-android-arm64.apk
+            work/out/SHA256SUMS.txt
+            work/out/badging.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: success() && inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          OUT="$WORK/out"
+          APK="FreeCAD-${FREECAD_REF}-android-arm64.apk"
+          COMMIT="$(cat "$WORK/freecad-commit.txt" 2>/dev/null || echo unknown)"
+          cat > "$OUT/RELEASE_NOTES.md" <<EOF
+          FreeCAD **${FREECAD_REF}** for Android arm64-v8a (unofficial port, experimental).
+
+          - Upstream source: FreeCAD \`${FREECAD_REF}\` (commit \`${COMMIT}\`), cloned in GitHub Actions and patched with \`patches/freecad-gui/04-saf-file-dialog.patch\` + \`05-android-start-page.patch\`.
+          - Built from source in CI on Linux (ubuntu-latest, NDK 28.2.13676358, Qt 6.8.3 Android arm64-v8a + Python 3.11.9 cross-compiled, OCCT 7.9.3, Coin3D, gl4es, ICU, Boost, Xerces-C, yaml-cpp).
+          - Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          - Package: \`org.freecad.android\`, versionName \`${FREECAD_REF}\`, minSdk 31, arm64-v8a only.
+          - The APK is **debug-signed** (Android debug key) and installable via \`adb install -r\` / sideload.
+          - Verified in CI: \`aapt2 dump badging\` (package/version/native-code), APK contents contain FreeCAD/OCCT/Qt/Python/Coin libs, \`llvm-readelf -d\` shows bionic-only NEEDED entries (no glibc).
+          - **Not tested on a physical device in this CI run.** Experimental/unofficial; expect rough edges.
+          - SHA256 is in \`SHA256SUMS.txt\` (asset digest also shown in the GitHub release API).
+          EOF
+          git_notes="$(cat "$OUT/RELEASE_NOTES.md")"
+          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber "$OUT/$APK" "$OUT/SHA256SUMS.txt"
+          else
+            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
+              --title "FreeCAD ${FREECAD_REF} for Android arm64-v8a" --notes "$git_notes" \
+              "$OUT/$APK" "$OUT/SHA256SUMS.txt"
+          fi
+          gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json url,assets --jq '{url, assets: [.assets[] | {name, size, digest, url}]}'

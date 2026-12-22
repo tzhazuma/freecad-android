@@ -1,0 +1,468 @@
+#!/usr/bin/env bash
+# Linux (GitHub Actions ubuntu-latest) build driver for FreeCAD Android GUI.
+# Stages are separate so CI can cache each one:
+#   deps       FreeType + OpenCASCADE 7.9.3 + ICU 74.2 + Boost 1.86 + Xerces-C 3.3 + yaml-cpp
+#   gl4es-coin gl4es (patched), GLU, Coin3D (patched)
+#   python     host Python 3.11.9 + Android arm64-v8a CPython 3.11.9
+#   fc-src     clone FreeCAD tag (default 26.3), init submodules, apply 04/05 patches
+#   fc-config  CMake configure (Qt 6.8.3 + Python 3.11, Linux host adapted)
+#   fc-build   cmake --build
+#   stage      install tree -> android-app assets / jniLibs / libs.xml / entry shim
+#   apk        gradle assembleDebug + verification
+set -euo pipefail
+
+STAGE="${1:?usage: linux-cloud-build.sh <stage>}"
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+export WORK="${WORK:-${GITHUB_WORKSPACE:-$PWD}/work}"
+export ABI=arm64-v8a API="${API:-24}" JOBS="${JOBS:-4}"
+export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
+export NDK="$ANDROID_NDK_HOME"
+export TOOLCHAIN="$NDK/build/cmake/android.toolchain.cmake"
+export HOSTTAG=linux-x86_64
+export BIN="$NDK/toolchains/llvm/prebuilt/$HOSTTAG/bin"
+export SYSROOT="$NDK/toolchains/llvm/prebuilt/$HOSTTAG/sysroot"
+export SRC="$WORK/src" DL="$WORK/dl" BUILD="$WORK/build"
+export PREFIX="$WORK/prefix/arm64-v8a"
+export PY_PREFIX="$WORK/prefix/py311-arm64-v8a"
+export QT_ANDROID="$WORK/Qt/6.8.3/android_arm64_v8a"
+export QT_HOST="$WORK/Qt/6.8.3/gcc_64"
+export HOST_PY="$WORK/host-py311/bin/python3.11"
+export FC_SRC="$SRC/FreeCAD"
+export FC_BUILD="$BUILD/freecad"
+export FC_INSTALL="$WORK/install/freecad"
+export FREECAD_REF="${FREECAD_REF:-26.3}"
+export CMAKE_BIN="${CMAKE_BIN:-$(command -v cmake)}"
+mkdir -p "$DL" "$SRC" "$BUILD" "$PREFIX" "$WORK/gl-stubs"
+
+log_tail() { echo "---- tail $1 ----"; tail -n "${2:-80}" "$1" || true; echo "----------------"; }
+
+# ─────────────────────────────────────────────────────────────────────────────
+deps() {
+  if [ -f "$PREFIX/lib/libTKernel.so" ] && [ -f "$PREFIX/lib/libfreetype.a" ]; then
+    echo "== [deps] FreeType + OCCT already installed, skipping =="
+  else
+  echo "== [deps] FreeType + OCCT via scripts/build-deps.sh =="
+  set +e
+  ANDROID_HOME="$ANDROID_HOME" ANDROID_NDK_HOME="$NDK" FREECAD_ANDROID_WORK="$WORK" \
+    JOBS="$JOBS" GEN="-G Ninja" bash "$REPO_ROOT/scripts/build-deps.sh" > "$WORK/log-deps-occt.txt" 2>&1
+  rc=$?
+  set -e
+  if [ $rc -ne 0 ]; then log_tail "$WORK/log-deps-occt.txt" 100; exit $rc; fi
+  tail -8 "$WORK/log-deps-occt.txt"
+  fi
+
+  if [ -f "$PREFIX/lib/libicuuc.a" ] && [ -f "$PREFIX/lib/libicui18n.a" ]; then
+    echo "== [deps] ICU already installed, skipping =="
+  else
+  echo "== [deps] ICU 74.2 (host tools + android cross) =="
+  ICU_SRC="$SRC/icu"
+  if [ ! -d "$ICU_SRC/source" ]; then
+    [ -f "$DL/icu4c.tgz" ] || curl -L --fail --retry 3 -o "$DL/icu4c.tgz" \
+      "https://github.com/unicode-org/icu/releases/download/release-74-2/icu4c-74_2-src.tgz"
+    mkdir -p "$ICU_SRC"; tar -xzf "$DL/icu4c.tgz" -C "$ICU_SRC" --strip-components=1
+  fi
+  HOSTPFX="$BUILD/icu-host-74.2"; HOSTBUILD="$BUILD/icu-host-build-74.2"; XBUILD="$BUILD/icu-arm64-v8a"
+  if [ ! -x "$HOSTPFX/bin/genccode" ]; then
+    rm -rf "$HOSTBUILD"; mkdir -p "$HOSTBUILD"; cd "$HOSTBUILD"
+    env -u CC -u CXX -u CFLAGS -u CXXFLAGS -u LDFLAGS "$ICU_SRC/source/configure" \
+      --prefix="$HOSTPFX" --disable-samples --disable-tests > "$WORK/log-icu-host-conf.txt" 2>&1 || { log_tail "$WORK/log-icu-host-conf.txt" 60; exit 1; }
+    make -j"$JOBS" > "$WORK/log-icu-host-make.txt" 2>&1 || { log_tail "$WORK/log-icu-host-make.txt" 60; exit 1; }
+    make install > "$WORK/log-icu-host-install.txt" 2>&1
+  fi
+  rm -rf "$XBUILD"; mkdir -p "$XBUILD"; cd "$XBUILD"
+  env PATH="$BIN:$PATH" \
+    CC="$BIN/aarch64-linux-android${API}-clang" CXX="$BIN/aarch64-linux-android${API}-clang++" \
+    AR="$BIN/llvm-ar" RANLIB="$BIN/llvm-ranlib" STRIP="$BIN/llvm-strip" \
+    CFLAGS="-O2 -fPIC -D__ANDROID_API__=$API" CXXFLAGS="-O2 -fPIC -D__ANDROID_API__=$API" \
+    "$ICU_SRC/source/configure" --host=aarch64-linux-android --with-cross-build="$HOSTBUILD" \
+      --prefix="$PREFIX" --enable-static --disable-shared --disable-samples --disable-tests \
+      --disable-extras --disable-layout --disable-icuio --disable-tools \
+      > "$WORK/log-icu-x-conf.txt" 2>&1 || { log_tail "$WORK/log-icu-x-conf.txt" 80; exit 1; }
+  make -j"$JOBS" > "$WORK/log-icu-x-make.txt" 2>&1 || { log_tail "$WORK/log-icu-x-make.txt" 80; exit 1; }
+  make install > "$WORK/log-icu-x-install.txt" 2>&1
+  echo "ICU libs: $(ls "$PREFIX"/lib/libicu*.a 2>/dev/null | wc -l)"
+  fi
+
+  echo "== [deps] Boost 1.86 + Xerces-C 3.3 + yaml-cpp 0.8.0 =="
+  XERCES_VER=3.3.0
+  if [ -f "$PREFIX/lib/libboost_program_options.a" ] && [ -f "$PREFIX/lib/libxerces-c.a" ] && [ -f "$PREFIX/lib/libyaml-cpp.a" ]; then
+    echo "== [deps] Boost/Xerces/yaml-cpp already installed, skipping =="
+    echo "prefix libs: $(ls "$PREFIX"/lib/*.so "$PREFIX"/lib/*.a 2>/dev/null | wc -l)"
+    return 0
+  fi
+  if [ ! -d "$SRC/boost-1_86_0" ]; then
+    [ -f "$DL/boost.tar.gz" ] || curl -L --fail --retry 3 -o "$DL/boost.tar.gz" \
+      "https://github.com/boostorg/boost/releases/download/boost-1.86.0/boost-1.86.0-cmake.tar.gz"
+    tar -xzf "$DL/boost.tar.gz" -C "$SRC"
+  fi
+  BOOST_SRC="$(ls -d "$SRC"/boost-* 2>/dev/null | head -1)"
+  rm -rf "$BUILD/boost-arm64-v8a"
+  "$CMAKE_BIN" -G Ninja -S "$BOOST_SRC" -B "$BUILD/boost-arm64-v8a" \
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" \
+    -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DBUILD_SHARED_LIBS=OFF -DBOOST_INCLUDE_LIBRARIES="program_options;regex;thread;date_time" \
+    -DBOOST_RUNTIME_LINK=ON > "$WORK/log-boost-conf.txt" 2>&1 || { log_tail "$WORK/log-boost-conf.txt" 60; exit 1; }
+  "$CMAKE_BIN" --build "$BUILD/boost-arm64-v8a" --target install -j"$JOBS" > "$WORK/log-boost-make.txt" 2>&1 || { log_tail "$WORK/log-boost-make.txt" 80; exit 1; }
+
+  if [ ! -d "$SRC/xerces-c-$XERCES_VER" ]; then
+    [ -f "$DL/xerces.tar.gz" ] || curl -L --fail --retry 3 -o "$DL/xerces.tar.gz" \
+      "https://github.com/apache/xerces-c/archive/refs/tags/v${XERCES_VER}.tar.gz"
+    tar -xzf "$DL/xerces.tar.gz" -C "$SRC"
+  fi
+  rm -rf "$BUILD/xerces-arm64-v8a"
+  "$CMAKE_BIN" -G Ninja -S "$SRC/xerces-c-$XERCES_VER" -B "$BUILD/xerces-arm64-v8a" \
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" \
+    -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DBUILD_SHARED_LIBS=OFF -Dnetwork=OFF -Dtranscoder=gnuiconv -Dthreads=ON \
+    > "$WORK/log-xerces-conf.txt" 2>&1 || { log_tail "$WORK/log-xerces-conf.txt" 60; exit 1; }
+  "$CMAKE_BIN" --build "$BUILD/xerces-arm64-v8a" --target install -j"$JOBS" > "$WORK/log-xerces-make.txt" 2>&1 || { log_tail "$WORK/log-xerces-make.txt" 80; exit 1; }
+
+  if [ ! -d "$SRC/yaml-cpp-0.8.0" ]; then
+    [ -f "$DL/yaml-cpp.tar.gz" ] || curl -L --fail --retry 3 -o "$DL/yaml-cpp.tar.gz" \
+      "https://github.com/jbeder/yaml-cpp/archive/refs/tags/0.8.0.tar.gz"
+    tar -xzf "$DL/yaml-cpp.tar.gz" -C "$SRC"
+  fi
+  rm -rf "$BUILD/yaml-cpp-arm64-v8a"
+  "$CMAKE_BIN" -G Ninja -S "$SRC/yaml-cpp-0.8.0" -B "$BUILD/yaml-cpp-arm64-v8a" \
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" \
+    -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DBUILD_SHARED_LIBS=OFF -DYAML_CPP_BUILD_TESTS=OFF -DYAML_CPP_BUILD_TOOLS=OFF \
+    > "$WORK/log-yaml-conf.txt" 2>&1 || { log_tail "$WORK/log-yaml-conf.txt" 60; exit 1; }
+  "$CMAKE_BIN" --build "$BUILD/yaml-cpp-arm64-v8a" --target install -j"$JOBS" > "$WORK/log-yaml-make.txt" 2>&1 || { log_tail "$WORK/log-yaml-make.txt" 80; exit 1; }
+
+  echo "prefix libs: $(ls "$PREFIX"/lib/*.so "$PREFIX"/lib/*.a 2>/dev/null | wc -l)"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+gl4es_coin() {
+  if [ -f "$PREFIX/lib/libCoin.so" ] && [ -f "$PREFIX/lib/libGLU.so" ] && [ -f "$PREFIX/lib/libGL.so" ] && [ -d "$SRC/gl4es-master" ]; then
+    echo "== [gl4es-coin] Coin/GLU/gl4es already installed, skipping =="
+    ls -la "$PREFIX/lib/libCoin"* 2>/dev/null || true
+    return 0
+  fi
+  echo "== [gl4es-coin] gl4es pinned afa2a346 + patch =="
+  GL4ES_SHA=afa2a3466a91b6e84c284e95e7586107c4cbd869
+  if [ ! -d "$SRC/gl4es-master" ]; then
+    [ -f "$DL/gl4es.tar.gz" ] || curl -L --fail --retry 3 -o "$DL/gl4es.tar.gz" \
+      "https://github.com/ptitSeb/gl4es/archive/$GL4ES_SHA.tar.gz"
+    tar -xzf "$DL/gl4es.tar.gz" -C "$SRC"
+    mv "$SRC/gl4es-$GL4ES_SHA" "$SRC/gl4es-master"
+    (cd "$SRC/gl4es-master" && patch -p0 --forward < "$REPO_ROOT/patches/freecad-gui/gl4es-glext-gles-align.patch") || true
+    grep -q "const GLchar \*const\*string" "$SRC/gl4es-master/include/GL/glext.h" || { echo "gl4es patch not applied"; exit 1; }
+  fi
+  rm -rf "$BUILD/gl4es-arm64-v8a"
+  "$CMAKE_BIN" -G Ninja -S "$SRC/gl4es-master" -B "$BUILD/gl4es-arm64-v8a" \
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM="android-$API" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DNOX11=ON -DNO_GBM=ON -DDEFAULT_ES=2 > "$WORK/log-gl4es-conf.txt" 2>&1 || { log_tail "$WORK/log-gl4es-conf.txt" 60; exit 1; }
+  ninja -C "$BUILD/gl4es-arm64-v8a" -j"$JOBS" > "$WORK/log-gl4es-make.txt" 2>&1 || { log_tail "$WORK/log-gl4es-make.txt" 80; exit 1; }
+  cp -f "$SRC/gl4es-master/lib/libGL.so.1" "$WORK/gl-stubs/libGL.so"
+  cp -f "$SRC/gl4es-master/lib/libGL.so.1" "$PREFIX/lib/libGL.so"
+
+  echo "== [gl4es-coin] GLU =="
+  if [ ! -d "$SRC/GLU-master" ]; then
+    [ -f "$DL/glu.tar.gz" ] || curl -L --fail --retry 3 -o "$DL/glu.tar.gz" \
+      "https://github.com/ptitSeb/GLU/archive/refs/heads/master.tar.gz"
+    tar -xzf "$DL/glu.tar.gz" -C "$SRC"
+  fi
+  G="$SRC/GLU-master"; rm -rf "$BUILD/glu-arm64-v8a"; mkdir -p "$BUILD/glu-arm64-v8a"
+  for f in $(find "$G/src" -name '*.c' | sort); do
+    o="$BUILD/glu-arm64-v8a/$(echo "$f" | tr '/' '_').o"
+    "$BIN/aarch64-linux-android${API}-clang" --target=aarch64-none-linux-android${API} --sysroot="$SYSROOT" \
+      -fPIC -O2 -std=gnu99 -fsigned-char -DLIBRARYBUILD -DHAVE_CONFIG_H \
+      -I"$G/include" -I"$G/src/include" -I"$G/src/libutil" -I"$G/src/libtess" \
+      -I"$G/src/libnurbs/internals" -I"$G/src/libnurbs/nurbtess" -c "$f" -o "$o" 2>/dev/null || true
+  done
+  "$BIN/aarch64-linux-android${API}-clang" --target=aarch64-none-linux-android${API} --sysroot="$SYSROOT" \
+    -shared -Wl,-soname,libGLU.so -o "$BUILD/glu-arm64-v8a/libGLU.so" "$BUILD/glu-arm64-v8a"/*.o
+  cp -f "$BUILD/glu-arm64-v8a/libGLU.so" "$WORK/gl-stubs/libGLU.so"
+  cp -f "$BUILD/glu-arm64-v8a/libGLU.so" "$PREFIX/lib/libGLU.so"
+
+  echo "== [gl4es-coin] Coin3D coin3d/coin@4aed145f + patches 01-03 =="
+  COIN_SHA=4aed145f7c3b1b5d1b39fb625695b53e3dfa9720
+  if [ ! -d "$SRC/coin" ]; then
+    [ -f "$DL/coin.tar.gz" ] || curl -L --fail --retry 3 -o "$DL/coin.tar.gz" \
+      "https://github.com/coin3d/coin/archive/$COIN_SHA.tar.gz"
+    tar -xzf "$DL/coin.tar.gz" -C "$SRC"; mv "$SRC/coin-$COIN_SHA" "$SRC/coin"
+    for p in 01-cmake-android-gles.patch 02-gl-headers-use-gl4es.patch 03-egl-bind-gles-on-android.patch; do
+      (cd "$SRC/coin" && patch -p1 --forward < "$REPO_ROOT/patches/coin-android/$p") || { echo "coin patch $p failed"; exit 1; }
+    done
+  fi
+  GI="$SRC/gl4es-master/include"; UI="$SRC/GLU-master/include"
+  rm -rf "$BUILD/coin-arm64-v8a"
+  "$CMAKE_BIN" -G Ninja -S "$SRC/coin" -B "$BUILD/coin-arm64-v8a" \
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM="android-$API" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_FIND_ROOT_PATH="$PREFIX" -DCMAKE_PREFIX_PATH="$PREFIX" \
+    -DCOIN_BUILD_SHARED_LIBS=ON -DCOIN_BUILD_TESTS=OFF -DCOIN_BUILD_EXAMPLES=OFF \
+    -DCOIN_BUILD_DOCUMENTATION=OFF -DHAVE_SOUND=OFF -DHAVE_3DS_IMPORT_CAPABILITIES=OFF \
+    -DCOIN_BUILD_EGL=ON -DCOIN_BUILD_GLX=OFF \
+    -DCMAKE_CXX_FLAGS="-I$GI -I$UI" -DCMAKE_C_FLAGS="-I$GI -I$UI" \
+    -DCMAKE_SHARED_LINKER_FLAGS="-L$WORK/gl-stubs -lGL -lGLU" \
+    -DCMAKE_EXE_LINKER_FLAGS="-L$WORK/gl-stubs -lGL -lGLU" \
+    > "$WORK/log-coin-conf.txt" 2>&1 || { log_tail "$WORK/log-coin-conf.txt" 80; exit 1; }
+  ninja -C "$BUILD/coin-arm64-v8a" -j"$JOBS" > "$WORK/log-coin-make.txt" 2>&1 || { log_tail "$WORK/log-coin-make.txt" 80; exit 1; }
+  ninja -C "$BUILD/coin-arm64-v8a" install > "$WORK/log-coin-install.txt" 2>&1 || { log_tail "$WORK/log-coin-install.txt" 40; exit 1; }
+  ls -la "$PREFIX/lib/libCoin"* 2>/dev/null || true
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+python_stage() {
+  PY_VER=3.11.9
+  if [ -f "$PY_PREFIX/lib/libpython3.11.so" ] && [ -x "$HOST_PY" ] && [ -d "$PY_PREFIX/include/python3.11" ]; then
+    echo "== [python] already installed, skipping =="
+    "$HOST_PY" -V
+    return 0
+  fi
+  echo "== [python] Python $PY_VER tarball =="
+  if [ ! -d "$SRC/cpython-$PY_VER" ]; then
+    [ -f "$DL/Python-$PY_VER.tgz" ] || curl -L --fail --retry 3 -o "$DL/Python-$PY_VER.tgz" \
+      "https://www.python.org/ftp/python/$PY_VER/Python-$PY_VER.tgz"
+    tar -xzf "$DL/Python-$PY_VER.tgz" -C "$SRC"
+  fi
+  if [ ! -x "$HOST_PY" ]; then
+    echo "== [python] host build =="
+    rm -rf "$BUILD/python-host"; mkdir -p "$BUILD/python-host"; cd "$BUILD/python-host"
+    env -u CC -u CXX -u CFLAGS -u CXXFLAGS -u LDFLAGS "$SRC/cpython-$PY_VER/configure" \
+      --prefix="$WORK/host-py311" --without-ensurepip --disable-test-modules > "$WORK/log-pyhost-conf.txt" 2>&1 || { log_tail "$WORK/log-pyhost-conf.txt" 60; exit 1; }
+    make -j"$JOBS" > "$WORK/log-pyhost-make.txt" 2>&1 || { log_tail "$WORK/log-pyhost-make.txt" 60; exit 1; }
+    make install > "$WORK/log-pyhost-install.txt" 2>&1
+  fi
+  "$HOST_PY" -V
+
+  echo "== [python] cross build (aarch64-linux-android) =="
+  mkdir -p "$WORK/xtools"
+  ln -sf "$BIN/llvm-readelf" "$WORK/xtools/aarch64-linux-android-readelf"
+  ln -sf "$BIN/llvm-nm" "$WORK/xtools/aarch64-linux-android-nm"
+  ln -sf "$BIN/llvm-ar" "$WORK/xtools/aarch64-linux-android-ar"
+  ln -sf "$BIN/llvm-ranlib" "$WORK/xtools/aarch64-linux-android-ranlib"
+  cat > "$WORK/config.site" <<'CS'
+ac_cv_file__dev_ptmx=yes
+ac_cv_file__dev_ptc=no
+ac_cv_buggy_getaddrinfo=no
+ac_cv_little_endian_double=yes
+ac_cv_func_getpgrp_void=yes
+ac_cv_func_setpgrp_void=yes
+ac_cv_pthread_is_default=yes
+ac_cv_posix_semaphores_enabled=yes
+ac_cv_computed_gotos=yes
+ac_cv_func_vfork=no
+ac_cv_func_fork_works=yes
+ac_cv_func_duplocale=yes
+ac_cv_func_uselocale=yes
+ac_cv_func_newlocale=yes
+ac_cv_func_freelocale=yes
+ac_cv_func_langinfo=yes
+ac_cv_func_wcsftime=yes
+ac_cv_func_getrandom=yes
+ac_cv_func_prlimit=yes
+ac_cv_func_preadv=yes
+ac_cv_func_pwritev=yes
+ac_cv_func_getpwent=yes
+ac_cv_func_setpwent=yes
+ac_cv_func_endpwent=yes
+ac_cv_func_getgrent=yes
+ac_cv_func_setgrent=yes
+ac_cv_func_endgrent=yes
+ac_cv_rshift_extends_sign=1
+ac_cv_broken_memrchr=no
+ac_cv_broken_sem_getvalue=no
+ac_cv_have_chflags=no
+ac_cv_have_lchflags=no
+ac_cv_func_clock_gettime=yes
+ac_cv_func_clock_settime=yes
+ac_cv_func_clock_getres=yes
+ac_cv_func_pthread_condattr_setclock=yes
+ac_cv_func_pthread_sigmask=yes
+ac_cv_func_sigaction=yes
+ac_cv_func_sigaltstack=yes
+ac_cv_func_sigfillset=yes
+ac_cv_func_siginterrupt=yes
+ac_cv_func_sigwait=yes
+ac_cv_func_sigwaitinfo=yes
+ac_cv_func_ctermid=yes
+ac_cv_func_gethostbyname_r=yes
+ac_cv_func_getnameinfo=yes
+ac_cv_func_inet_pton=yes
+ac_cv_func_inet_aton=yes
+ac_cv_func_inet_ntop=yes
+ac_cv_func_sethostname=yes
+ac_cv_func_gethostname=yes
+ac_cv_func_sendfile=yes
+ac_cv_func_futimesat=yes
+ac_cv_func_futimens=yes
+ac_cv_func_utimensat=yes
+CS
+  rm -rf "$BUILD/python-cross"; mkdir -p "$BUILD/python-cross"; cd "$BUILD/python-cross"
+  env CONFIG_SITE="$WORK/config.site" PATH="$WORK/xtools:$PATH" \
+    CC="$BIN/aarch64-linux-android31-clang" CXX="$BIN/aarch64-linux-android31-clang++" \
+    AR="$BIN/llvm-ar" RANLIB="$BIN/llvm-ranlib" READELF="$WORK/xtools/aarch64-linux-android-readelf" \
+    "$SRC/cpython-$PY_VER/configure" \
+      --build=x86_64-pc-linux-gnu --host=aarch64-linux-android \
+      --with-build-python="$HOST_PY" --enable-shared --without-ensurepip --disable-test-modules \
+      --prefix="$PY_PREFIX" > "$WORK/log-pycross-conf.txt" 2>&1 || { log_tail "$WORK/log-pycross-conf.txt" 80; tail -n 30 "$BUILD/python-cross/config.log" 2>/dev/null || true; exit 1; }
+  make -j"$JOBS" > "$WORK/log-pycross-make.txt" 2>&1 || { log_tail "$WORK/log-pycross-make.txt" 80; exit 1; }
+  make install > "$WORK/log-pycross-install.txt" 2>&1 || { log_tail "$WORK/log-pycross-install.txt" 60; exit 1; }
+  echo "libpython: $(ls -la "$PY_PREFIX"/lib/libpython3.11.so* 2>/dev/null | head -3)"
+
+  echo "== [python] _socket extension (STATUS 2026-10-22 recipe) =="
+  mkdir -p "$PY_PREFIX/lib/python3.11/lib-dynload"
+  sed 's/#ifdef AF_VSOCK/#if defined(AF_VSOCK) \&\& defined(_IO)/' "$SRC/cpython-$PY_VER/Modules/socketmodule.c" > "$WORK/socketmodule_android.c"
+  (cd "$SRC/cpython-$PY_VER" && "$BIN/aarch64-linux-android31-clang" -shared -fPIC -O2 \
+     -IModules -I"$PY_PREFIX/include/python3.11" -IInclude -IInclude/internal \
+     "$WORK/socketmodule_android.c" -o "$PY_PREFIX/lib/python3.11/lib-dynload/_socket.cpython-311-aarch64-linux-android.so") \
+     > "$WORK/log-pysocket.txt" 2>&1 || log_tail "$WORK/log-pysocket.txt" 40
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+fc_src() {
+  echo "== [fc-src] FreeCAD $FREECAD_REF =="
+  if [ ! -d "$FC_SRC/.git" ]; then
+    git clone --depth 1 --branch "$FREECAD_REF" https://github.com/FreeCAD/FreeCAD.git "$FC_SRC" \
+      > "$WORK/log-fc-clone.txt" 2>&1 || { log_tail "$WORK/log-fc-clone.txt" 40; exit 1; }
+  fi
+  cd "$FC_SRC"
+  git rev-parse HEAD | tee "$WORK/freecad-commit.txt"
+  git submodule update --init --recursive --depth 1 > "$WORK/log-fc-submodules.txt" 2>&1 || { log_tail "$WORK/log-fc-submodules.txt" 60; exit 1; }
+  for p in 04-saf-file-dialog.patch 05-android-start-page.patch; do
+    if git apply --check "$REPO_ROOT/patches/freecad-gui/$p" 2>/dev/null; then
+      git apply "$REPO_ROOT/patches/freecad-gui/$p"; echo "applied $p"
+    elif git apply --reverse --check "$REPO_ROOT/patches/freecad-gui/$p" 2>/dev/null; then
+      echo "already applied $p"
+    else
+      echo "ERROR: patch $p does not apply"; exit 1
+    fi
+  done
+  echo "submodules: $(git submodule status | wc -l)"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+fc_config() {
+  if [ -f "$FC_BUILD/build.ninja" ] && [ -f "$FC_BUILD/CMakeCache.txt" ]; then
+    echo "== [fc-config] existing build.ninja found, skipping configure =="
+    return 0
+  fi
+  echo "== [fc-config] FreeCAD configure =="
+  for p in "$QT_ANDROID/lib/cmake/Qt6/Qt6Config.cmake" "$QT_HOST/libexec/moc" \
+           "$PY_PREFIX/lib/libpython3.11.so" "$PY_PREFIX/include/python3.11/Python.h" \
+           "$HOST_PY" "$TOOLCHAIN" "$PREFIX/lib/libCoin.so" "$PREFIX/lib/libTKernel.so"; do
+    [ -e "$p" ] || { echo "missing required path: $p"; exit 1; }
+  done
+  rm -rf "$FC_BUILD"; mkdir -p "$FC_BUILD"
+  "$CMAKE_BIN" -S "$FC_SRC" -B "$FC_BUILD" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS="-I$SRC/gl4es-master/include -I$SRC/GLU-master/include" \
+    -DCMAKE_CXX_FLAGS="-I$SRC/gl4es-master/include -I$SRC/GLU-master/include" \
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
+    -DANDROID_ABI=arm64-v8a \
+    -DANDROID_PLATFORM=android-24 \
+    -DCMAKE_PREFIX_PATH="$PY_PREFIX;$PREFIX;$QT_ANDROID" \
+    -DCMAKE_FIND_ROOT_PATH="$PY_PREFIX;$PREFIX;$QT_ANDROID" \
+    -DQt6_DIR="$QT_ANDROID/lib/cmake/Qt6" \
+    -DQT_HOST_PATH="$QT_HOST" \
+    -DPython3_EXECUTABLE="$HOST_PY" \
+    -DPython3_INCLUDE_DIR="$PY_PREFIX/include/python3.11" \
+    -DPython3_LIBRARY="$PY_PREFIX/lib/libpython3.11.so" \
+    -DPython_EXECUTABLE="$HOST_PY" \
+    -DPython_INCLUDE_DIR="$PY_PREFIX/include/python3.11" \
+    -DPython_LIBRARY="$PY_PREFIX/lib/libpython3.11.so" \
+    -DBUILD_GUI=ON \
+    -DBUILD_FLAT_MESH=OFF \
+    -DBUILD_CAM=OFF \
+    -DBUILD_BIM=OFF \
+    -DBUILD_FEM=OFF \
+    -DBUILD_MESH_PART=OFF \
+    -DBUILD_OPENSCAD=OFF \
+    -DBUILD_ASSEMBLY=ON \
+    -DBUILD_DRAFT=ON \
+    -DBUILD_HELP=ON \
+    -DBUILD_INSPECTION=ON \
+    -DBUILD_MATERIAL=ON \
+    -DBUILD_MEASURE=ON \
+    -DBUILD_MESH=ON \
+    -DBUILD_PART=ON \
+    -DBUILD_PLOT=ON \
+    -DBUILD_POINTS=ON \
+    -DBUILD_ROBOT=ON \
+    -DBUILD_SHOW=ON \
+    -DBUILD_SKETCHER=ON \
+    -DBUILD_SPREADSHEET=ON \
+    -DBUILD_START=ON \
+    -DBUILD_SURFACE=ON \
+    -DBUILD_TECHDRAW=ON \
+    -DBUILD_TEST=ON \
+    -DBUILD_TUX=ON \
+    -DBUILD_WEB=ON \
+    -DFREECAD_USE_SHIBOKEN=OFF \
+    -DFREECAD_USE_PYSIDE=OFF \
+    -DFREECAD_USE_EXTERNAL_SMESH=OFF \
+    -DFREECAD_USE_EXTERNAL_PYCXX=OFF \
+    -DFREECAD_USE_EXTERNAL_COIN_PIVY=OFF \
+    -DFREECAD_USE_EXTERNAL_ZIPIOS=OFF \
+    -DFREECAD_USE_EXTERNAL_JSON=OFF \
+    -DFREECAD_USE_EXTERNAL_KDL=OFF \
+    -DFREECAD_USE_EXTERNAL_KDTREE=OFF \
+    -DFREECAD_USE_EXTERNAL_CLIPPER2=OFF \
+    -DFREECAD_USE_EXTERNAL_E57FORMAT=OFF \
+    -DFREECAD_USE_EXTERNAL_ONDSELSOLVER=OFF \
+    -DFREECAD_USE_PCL=OFF \
+    -DFREECAD_USE_FREETYPE=ON \
+    -DFREECAD_USE_QT_DIALOGS=OFF \
+    -DFREECAD_USE_3DCONNEXION_LEGACY=ON \
+    -DFREECAD_USE_CCACHE=OFF \
+    -DENABLE_DEVELOPER_TESTS=OFF \
+    -DFREECAD_RCC_COMPRESSION_ALGO=zlib \
+    -DFREECAD_RCC_COMPRESSION_LEVEL=9 \
+    -DHAVE_3DS_IMPORT_CAPABILITIES=OFF \
+    -DHAVE_SOUND=OFF \
+    -DCOIN_BUILD_GLX=OFF \
+    -DCOIN_BUILD_EGL=ON \
+    -DCOIN_BUILD_SINGLE_LIB=OFF \
+    -DCOIN_THREADSAFE=OFF \
+    -DCOIN_USE_CPACK=OFF \
+    -DCOIN_VERBOSE=OFF \
+    -DCOIN_BUILD_DOCUMENTATION=OFF \
+    -DCOIN_BUILD_AWESOME_DOCUMENTATION=OFF \
+    -DCOIN_BUILD_EXAMPLES=OFF \
+    -DCOIN_BUILD_TESTS=OFF \
+    -DCOIN_BUILD_LEGACY_GL_RENDERER=ON \
+    -DCOIN_HAVE_JAVASCRIPT=ON \
+    -DCOIN_DEBUG_CHECK_THREAD=OFF \
+    -DCOIN_STRICT_WARNINGS=OFF \
+    -DCOIN_INSTALL=OFF \
+    > "$WORK/log-fc-configure.txt" 2>&1
+  rc=$?
+  grep -E "Could NOT find|CMake Error|missing|FATAL|Configuring done|Generating done" "$WORK/log-fc-configure.txt" | tail -40 || true
+  if [ $rc -ne 0 ]; then log_tail "$WORK/log-fc-configure.txt" 120; exit $rc; fi
+  echo "configure OK"
+}
+
+fc_build() {
+  echo "== [fc-build] FreeCAD build =="
+  set +e
+  "$CMAKE_BIN" --build "$FC_BUILD" -j"$JOBS" > "$WORK/log-fc-build.txt" 2>&1
+  rc=$?
+  set -e
+  if [ $rc -ne 0 ]; then
+    echo "BUILD FAILED rc=$rc"
+    grep -n -E "error:|FAILED:|fatal error" "$WORK/log-fc-build.txt" | tail -40 || true
+    log_tail "$WORK/log-fc-build.txt" 80
+    exit $rc
+  fi
+  echo "build OK"; ls -la "$FC_BUILD/lib"/libFreeCAD*.so "$FC_BUILD/bin/FreeCAD" 2>/dev/null || true
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+case "$STAGE" in
+  deps) deps ;;
+  gl4es-coin) gl4es_coin ;;
+  python) python_stage ;;
+  fc-src) fc_src ;;
+  fc-config) fc_config ;;
+  fc-build) fc_build ;;
+  stage) python3 "$REPO_ROOT/scripts/linux-stage-apk.py" ;;
+  apk) bash "$REPO_ROOT/scripts/linux-apk.sh" ;;
+  *) echo "unknown stage $STAGE"; exit 2 ;;
+esac
