@@ -419,19 +419,20 @@ fc_src() {
 
 # ─────────────────────────────────────────────────────────────────────────────
 fc_config() {
-  if [ -f "$FC_BUILD/build.ninja" ] && [ -f "$FC_BUILD/CMakeCache.txt" ]; then
-    echo "== [fc-config] existing build.ninja found, skipping configure =="
-    return 0
-  fi
-  echo "== [fc-config] FreeCAD configure =="
   # Eigen3 is header-only; place the host package's headers + CMake config inside the
   # cross prefix (the NDK toolchain restricts find_package to CMAKE_FIND_ROOT_PATH).
-  if [ ! -d "$PREFIX/include/eigen3" ] && [ -d /usr/include/eigen3 ]; then
+  # Do this BEFORE the skip guard: ninja may regenerate build.ninja during the build.
+  if [ ! -f "$PREFIX/include/eigen3/Eigen/src/Core/util/Macros.h" ] && [ -d /usr/include/eigen3 ]; then
     mkdir -p "$PREFIX/include" "$PREFIX/share/eigen3"
     cp -r /usr/include/eigen3 "$PREFIX/include/eigen3"
     [ -d /usr/share/eigen3/cmake ] && cp -r /usr/share/eigen3/cmake "$PREFIX/share/eigen3/cmake"
     echo "installed Eigen3 headers into prefix"
   fi
+  if [ -f "$FC_BUILD/build.ninja" ] && [ -f "$FC_BUILD/CMakeCache.txt" ]; then
+    echo "== [fc-config] existing build.ninja found, skipping configure =="
+    return 0
+  fi
+  echo "== [fc-config] FreeCAD configure =="
   for p in "$QT_ANDROID/lib/cmake/Qt6/Qt6Config.cmake" "$QT_HOST/libexec/moc" \
            "$PY_PREFIX/lib/libpython3.11.so" "$PY_PREFIX/include/python3.11/Python.h" \
            "$HOST_PY" "$TOOLCHAIN" "$PREFIX/lib/libCoin.so" "$PREFIX/lib/libTKernel.so"; do
