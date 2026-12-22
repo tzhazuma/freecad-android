@@ -214,3 +214,13 @@ in logcat — `dumpsys` and `gfxinfo` are the evidence.
 The remaining FreeCAD-specific trigger is `checkOpenGL()`'s throwaway `QWindow`. Skipping it on
 `Q_OS_ANDROID`, or replacing the `QWindow` with a `QOffscreenSurface` + `QOpenGLContext`, would
 remove that window from the handover entirely.
+
+## Upstream patch verification status (2026-12-22)
+
+Repo patches target **three separate trees**, not FreeCAD alone:
+
+- FreeCAD/FreeCAD: `patches/freecad-gui/04-saf-file-dialog.patch`, `05-android-start-page.patch` (or `ALL-freecad-gui-android.patch` bundle — do not apply `ALL` together with overlapping individual patches).
+- Coin3D: `patches/coin-android/01..03-*.patch` (apply inside a `coin3d/coin` checkout).
+- gl4es: `patches/freecad-gui/gl4es-glext-gles-align.patch` (uses `-p0` paths `include/GL/glext.h`).
+
+Upstream `FreeCAD/FreeCAD` latest release is **26.3** (`main` also moving daily). Run `.github/workflows/verify-upstreams.yml` (manual `workflow_dispatch`) to check each group against pinned upstream refs in parallel; it updates the single issue labelled `upstream-verification` and writes no APK. The published APKs on Releases remain the previous device-verified builds; full Qt/OCCT cross-compilation was not rerun on this Linux machine.
