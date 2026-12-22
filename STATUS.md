@@ -5143,3 +5143,23 @@ gfxinfo: 81 → 137 帧（两次点击 +56 帧）      点击真的触发重绘
 ```
 
 所以「触摸不灵敏」的两个判据都满足了：**警告消失**，且**点击确实被处理**。
+
+
+## 2026-12-23: Linux GitHub Actions pipeline for upstream tag 26.3
+
+Added a clean Linux cloud build so the port can be rebuilt from upstream `26.3` without a Mac:
+
+- `scripts/linux-cloud-build.sh` — stages `deps` (FreeType, OCCT 7.9.3, ICU 74.2, Boost 1.86, Xerces-C 3.3, yaml-cpp 0.8.0), `gl4es-coin` (gl4es pinned afa2a346 + `-p0` patch, GLU, Coin3D pinned 4aed145f + patches 01–03), `python` (host + Android aarch64 CPython 3.11.9 with config.site + prefixed readelf), `fc-src` (clone tag, recursive submodules, apply 04/05 only), `fc-config` (same flag set as `configure-freecad-gui-qt683.sh`, Linux host Qt `gcc_64` + host Python 3.11), `fc-build`, `stage`, `apk`.
+- `scripts/linux-stage-apk.py` — install tree to jniLibs (prefix libs, FreeCAD libs, Qt Android libs via `llvm-readelf` NEEDED closure, Qt plugins), builds the `libFreeCAD_arm64-v8a.so` entry shim from `bin/FreeCAD` Main objects (recompiled `-fPIC`, `main` renamed to `freecad_gui_main`), assets/pylib (stdlib + PySide6/shiboken6 6.8.3 Android wheels + Ext), assets/Mod+share, modmap.txt, res/values/libs.xml, bumps `PY_ASSETS_VERSION`.
+- `scripts/linux-apk.sh` — `./gradlew :app:assembleDebug`, `aapt2 dump badging`, APK content checks, `llvm-readelf -d` bionic-only check.
+- `.github/workflows/build-freecad-26-3.yml` — `workflow_dispatch` (`freecad_ref=26.3`, `release_tag=v26.3-android`), 360 min timeout, 8 GB extra swap, per-stage cache save/restore (including partial saves on failure), publishes a GitHub Release with the APK + SHA256SUMS when the build succeeds.
+- Android app bumped to `versionCode 26300` / `versionName "26.3"`.
+
+Cloud attempts:
+
+| Run | Result |
+| --- | --- |
+| `51108073935` (2026-12-22) | FAILED in stage `deps`: FreeType ok, OCCT 7.9.3 ok, ICU 74.2 ok, Boost 1.86 ok; Xerces-C failed — `-Dtranscoder=gnuiconv` unavailable on bionic (`iconv_open` probe fails). Fixed by switching to `-Dtranscoder=icu` against the static ICU prefix. |
+| `51116326866` | Rerun after Xerces fix (in progress at handoff). |
+
+No APK from this pipeline has been built/published yet; existing Releases (`v0.1.0`, `android-v1`, draft `android-v2`) are untouched.
