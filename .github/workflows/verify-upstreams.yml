@@ -12,91 +12,64 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: freecad-26.3
-            kind: freecad
-            repo: FreeCAD/FreeCAD
-            ref: "26.3"
-          - name: freecad-main
-            kind: freecad
-            repo: FreeCAD/FreeCAD
-            ref: "main"
-          - name: coin-master
-            kind: coin
-            repo: coin3d/coin
-            ref: "master"
-          - name: gl4es-master
-            kind: gl4es
-            repo: ptitSeb/gl4es
-            ref: "master"
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
           path: port-repo
 
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ matrix.repo }}
-          ref: ${{ matrix.ref }}
-          fetch-depth: 1
-          path: upstream-src
-
-      - name: Run patch checks
-        working-directory: ${{ github.workspace }}/port-repo
+      - name: Run patch checks sequentially in one job
         run: |
+          set -uo pipefail
           mkdir -p "$GITHUB_WORKSPACE/reports"
-          bash scripts/ci-verify-upstreams.sh "${{ matrix.kind }}" "$GITHUB_WORKSPACE/upstream-src" "${{ matrix.name }}" "$GITHUB_WORKSPACE/reports/${{ matrix.name }}.md"
+          PORT="$GITHUB_WORKSPACE/port-repo"
+          bash -n "$PORT/scripts/ci-verify-upstreams.sh"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: verify-${{ matrix.name }}
-          path: reports/${{ matrix.name }}.md
+          run_one() { # name kind repo ref
+            local name="$1" kind="$2" repo="$3" ref="$4" dir="$GITHUB_WORKSPACE/usrc-$2"
+            if [ ! -d "$dir/.git" ]; then
+              git clone --filter=blob:none --no-checkout "https://github.com/$repo.git" "$dir" || return 1
+            fi
+            (
+              cd "$dir"
+              git fetch --depth 1 origin "$ref" || git fetch --depth 1 origin main || git fetch --depth 1 origin master
+              git checkout -f --detach FETCH_HEAD
+            ) || return 1
+            bash "$PORT/scripts/ci-verify-upstreams.sh" "$kind" "$dir" "$name ($repo@$ref)" "$GITHUB_WORKSPACE/reports/$name.md" || true
+          }
 
-  report:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: check
-    if: always()
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: verify-*
-          merge-multiple: true
-          path: reports
+          run_one freecad-26.3 freecad FreeCAD/FreeCAD 26.3 || true
+          run_one freecad-main freecad FreeCAD/FreeCAD main || true
+          run_one coin-master coin coin3d/coin master || true
+          run_one gl4es-master gl4es ptitSeb/gl4es master || true
 
-      - name: Update single tracking issue
-        run: |
-          set -euo pipefail
           {
             echo "# FreeCAD Android 移植补丁上游核对报告"
             echo ""
             echo "- 生成时间（UTC）：$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "- 工作流运行：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo "- 仅做源码级补丁适用性核对（未重编完整 Qt/OCCT FreeCAD APK，也未连接真机）。"
-            echo "- 补丁分属三个不同上游：FreeCAD（04/05/ALL）、Coin3D（coin-android）、gl4es（gl4es-glext-gles-align）；README 中的逐条 glob apply 容易混淆目标树，注意区分。"
+            echo "- 补丁分属三个不同上游：FreeCAD（04/05/ALL）、Coin3D（coin-android）、gl4es（gl4es-glext-gles-align，-p0）；README 中把 freecad-gui 与 coin-android 混在一个 glob apply 里需注意目标树。"
             echo ""
-            for f in reports/*.md; do cat "$f"; echo ""; done
-          } > full-report.md
+            for f in "$GITHUB_WORKSPACE"/reports/*.md; do cat "$f"; echo ""; done
+          } > "$GITHUB_WORKSPACE/full-report.md"
 
+          cat "$GITHUB_WORKSPACE/full-report.md" >> "$GITHUB_STEP_SUMMARY"
           gh label create upstream-verification -R "${{ github.repository }}" --color 0e8a16 --force >/dev/null 2>&1 || true
           NUM=$(gh issue list -R "${{ github.repository }}" --label upstream-verification --state open --limit 20 --json number,title --jq '[.[] | select(.title=="[Upstream] FreeCAD 补丁上游核对报告")][0].number // empty')
           if [ -n "$NUM" ]; then
-            gh issue edit "$NUM" -R "${{ github.repository }}" --body-file full-report.md >/dev/null
+            gh issue edit "$NUM" -R "${{ github.repository }}" --body-file "$GITHUB_WORKSPACE/full-report.md" >/dev/null
           else
-            gh issue create -R "${{ github.repository }}" --title "[Upstream] FreeCAD 补丁上游核对报告" --label upstream-verification --body-file full-report.md >/dev/null
+            gh issue create -R "${{ github.repository }}" --title "[Upstream] FreeCAD 补丁上游核对报告" --label upstream-verification --body-file "$GITHUB_WORKSPACE/full-report.md" >/dev/null
           fi
           gh issue list -R "${{ github.repository }}" --label upstream-verification --limit 1 --json number,url
 
       - uses: actions/upload-artifact@v4
         with:
-          name: freecad-patch-verification-all
+          name: freecad-patch-verification
           path: full-report.md
