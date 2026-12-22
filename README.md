@@ -226,12 +226,13 @@ The remaining FreeCAD-specific trigger is `checkOpenGL()`'s throwaway `QWindow`.
 `Q_OS_ANDROID`, or replacing the `QWindow` with a `QOffscreenSurface` + `QOpenGLContext`, would
 remove that window from the handover entirely.
 
-## Upstream patch verification status (2026-12-22)
+## Upstream patch verification status (verified 2026-12-22)
 
-Repo patches target **three separate trees**, not FreeCAD alone:
+Repo patches target **three separate upstream trees**, not FreeCAD alone (see step 2a–2c above):
 
-- FreeCAD/FreeCAD: `patches/freecad-gui/04-saf-file-dialog.patch`, `05-android-start-page.patch` (or `ALL-freecad-gui-android.patch` bundle — do not apply `ALL` together with overlapping individual patches).
-- Coin3D: `patches/coin-android/01..03-*.patch` (apply inside a `coin3d/coin` checkout).
-- gl4es: `patches/freecad-gui/gl4es-glext-gles-align.patch` (uses `-p0` paths `include/GL/glext.h`).
+- FreeCAD `26.3` (`bdfd04f9...`) and `main` (`27f8f8a5...`): `04-saf-file-dialog.patch` and refreshed `05-android-start-page.patch` apply **cleanly both individually and as sequential chain 04 -> 05** (verified in cloud workflow run `51053569780`). Archived `ALL-freecad-gui-android.patch` (71-file historical snapshot bundle) does not apply to current upstream and is kept for reference only.
+- Coin3D `master` (`4aed145f...`): `coin-android/01`–`03` apply **sequentially and cleanly** (`03` refreshed for Coin's direct `eglBindAPI` calls).
+- gl4es `master` (`afa2a346...`): `gl4es-glext-gles-align.patch` applies cleanly with `-p0`.
 
-Upstream `FreeCAD/FreeCAD` latest release is **26.3** (`main` also moving daily). Run `.github/workflows/verify-upstreams.yml` (manual `workflow_dispatch`) to check each group against pinned upstream refs in parallel; it updates the single issue labelled `upstream-verification` and writes no APK. The published APKs on Releases remain the previous device-verified builds; full Qt/OCCT cross-compilation was not rerun on this Linux machine.
+Live report is maintained in the issue labelled `upstream-verification` via `.github/workflows/verify-upstreams.yml` (manual dispatch). The published APKs on Releases remain the previous device-verified builds; full Qt/OCCT cross-compilation was not rerun here. All upstream refs are tracked daily by `tzhazuma/android-ports`.
+
