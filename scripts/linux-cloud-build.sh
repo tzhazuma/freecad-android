@@ -151,6 +151,28 @@ gl4es_coin() {
       cp -rn "$SRC/GLU-master/include/GL/"* "$PREFIX/include/GL/" 2>/dev/null || true
     fi
   fi
+  # HarfBuzz (freecad SetupFreeType requires libharfbuzz + include/harfbuzz/hb.h)
+  if [ ! -f "$PREFIX/lib/libharfbuzz.a" ] && [ ! -f "$PREFIX/lib/libharfbuzz.so" ]; then
+    echo "== [gl4es-coin] HarfBuzz 10.0.1 =="
+    HB_VER=10.0.1
+    if [ ! -d "$SRC/harfbuzz-$HB_VER" ]; then
+      [ -f "$DL/harfbuzz.tar.xz" ] || curl -L --fail --retry 3 -o "$DL/harfbuzz.tar.xz" \
+        "https://github.com/harfbuzz/harfbuzz/releases/download/$HB_VER/harfbuzz-$HB_VER.tar.xz"
+      tar -xJf "$DL/harfbuzz.tar.xz" -C "$SRC"
+    fi
+    rm -rf "$BUILD/harfbuzz-arm64-v8a"
+    "$CMAKE_BIN" -G Ninja -S "$SRC/harfbuzz-$HB_VER" -B "$BUILD/harfbuzz-arm64-v8a" \
+      -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" \
+      -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      -DBUILD_SHARED_LIBS=OFF -DHB_HAVE_FREETYPE=ON -DHB_HAVE_GLIB=OFF -DHB_HAVE_ICU=OFF \
+      -DHB_HAVE_GRAPHITE2=OFF -DHB_HAVE_CAIRO=OFF -DHB_HAVE_CORETEXT=OFF \
+      -DFREETYPE_LIBRARY="$PREFIX/lib/libfreetype.a" -DFREETYPE_INCLUDE_DIRS="$PREFIX/include/freetype2" \
+      -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_FIND_ROOT_PATH="$PREFIX" \
+      -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+      > "$WORK/log-harfbuzz-conf.txt" 2>&1 || { log_tail "$WORK/log-harfbuzz-conf.txt" 60; exit 1; }
+    "$CMAKE_BIN" --build "$BUILD/harfbuzz-arm64-v8a" --target install -j"$JOBS" > "$WORK/log-harfbuzz-make.txt" 2>&1 || { log_tail "$WORK/log-harfbuzz-make.txt" 80; exit 1; }
+    ls -la "$PREFIX/lib/libharfbuzz"* "$PREFIX/include/harfbuzz/hb.h"
+  fi
   if [ -f "$PREFIX/lib/libCoin.so" ] && [ -f "$PREFIX/lib/libGLU.so" ] && [ -f "$PREFIX/lib/libGL.so" ] && [ -d "$SRC/gl4es-master" ]; then
     echo "== [gl4es-coin] Coin/GLU/gl4es already installed, skipping =="
     ls -la "$PREFIX/lib/libCoin"* 2>/dev/null || true
