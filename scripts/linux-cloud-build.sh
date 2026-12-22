@@ -429,6 +429,10 @@ fc_src() {
 
 # ─────────────────────────────────────────────────────────────────────────────
 fc_config() {
+  # FreeCAD's link lines reference bare `-lpthread` (bionic stub archive lives in
+  # $PREFIX/lib) without a -L for the prefix, so expose the prefix through the driver's
+  # library search path.
+  export LIBRARY_PATH="$PREFIX/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
   # Eigen3 is header-only; place the host package's headers + CMake config inside the
   # cross prefix (the NDK toolchain restricts find_package to CMAKE_FIND_ROOT_PATH).
   # Do this BEFORE the skip guard: ninja may regenerate build.ninja during the build.
@@ -540,6 +544,7 @@ fc_config() {
 }
 
 fc_build() {
+  export LIBRARY_PATH="$PREFIX/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
   echo "== [fc-build] FreeCAD build =="
   set +e
   "$CMAKE_BIN" --build "$FC_BUILD" -j"$JOBS" > "$WORK/log-fc-build.txt" 2>&1
