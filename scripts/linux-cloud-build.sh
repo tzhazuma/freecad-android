@@ -197,8 +197,10 @@ gl4es_coin() {
   fi
   GI="$SRC/gl4es-master/include"; UI="$SRC/GLU-master/include"
   rm -rf "$BUILD/coin-arm64-v8a"
+  # Coin's EGL glue calls eglGetPlatformDisplay (EGL 1.5, available in Android libEGL since
+  # API 29); build Coin at API 31 (the app's minSdk is 31) so the stub exports it.
   "$CMAKE_BIN" -G Ninja -S "$SRC/coin" -B "$BUILD/coin-arm64-v8a" \
-    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM="android-$API" \
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM="android-31" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_FIND_ROOT_PATH="$PREFIX" -DCMAKE_PREFIX_PATH="$PREFIX" \
     -DCOIN_BUILD_SHARED_LIBS=ON -DCOIN_BUILD_TESTS=OFF -DCOIN_BUILD_EXAMPLES=OFF \

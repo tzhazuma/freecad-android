@@ -126,7 +126,7 @@ jobs:
         run: bash scripts/linux-cloud-build.sh deps
 
       - name: Save partial deps cache (even on failure for resume)
-        if: always()
+        if: always() && hashFiles('work/prefix/arm64-v8a/lib/libTKernel.so') != ''
         uses: actions/cache/save@v4
         with:
           path: |
@@ -167,7 +167,7 @@ jobs:
         run: bash scripts/linux-cloud-build.sh python
 
       - name: Save Python 3.11 cache (even on failure for resume)
-        if: always()
+        if: always() && hashFiles('work/prefix/py311-arm64-v8a/lib/libpython3.11.so') != ''
         uses: actions/cache/save@v4
         with:
           path: |
@@ -181,14 +181,14 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.WORK }}/src/FreeCAD
-          key: freecad-src-${{ env.FREECAD_REF }}-v1-${{ github.run_id }}
-          restore-keys: freecad-src-${{ env.FREECAD_REF }}-v1-
+          key: freecad-src-${{ env.FREECAD_REF }}-v1
+          restore-keys: freecad-src-${{ env.FREECAD_REF }}-
 
       - name: "Stage: FreeCAD source (${{ env.FREECAD_REF }}) + 04/05 patches"
         run: bash scripts/linux-cloud-build.sh fc-src
 
       - name: Save FreeCAD source cache
-        if: always()
+        if: always() && hashFiles('work/src/FreeCAD/.git/HEAD') != ''
         uses: actions/cache/save@v4
         with:
           path: ${{ env.WORK }}/src/FreeCAD
