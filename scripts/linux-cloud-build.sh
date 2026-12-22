@@ -228,6 +228,7 @@ python_stage() {
     [ -f "$DL/Python-$PY_VER.tgz" ] || curl -L --fail --retry 3 -o "$DL/Python-$PY_VER.tgz" \
       "https://www.python.org/ftp/python/$PY_VER/Python-$PY_VER.tgz"
     tar -xzf "$DL/Python-$PY_VER.tgz" -C "$SRC"
+    mv "$SRC/Python-$PY_VER" "$SRC/cpython-$PY_VER"
   fi
   if [ ! -x "$HOST_PY" ]; then
     echo "== [python] host build =="
