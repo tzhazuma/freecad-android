@@ -197,6 +197,14 @@ gl4es_coin() {
     "$BIN/llvm-ar" rcs "$PREFIX/lib/libpthread.a" "$BUILD/pthread_stub.o"
     echo "created stub $PREFIX/lib/libpthread.a"
   fi
+  # FreeCAD's link lines pass a bare -lpthread with no -L$PREFIX/lib, and the NDK clang
+  # driver does not honour LIBRARY_PATH for this; drop the stub into the sysroot library
+  # search dirs (the SDK is user-writable on the runner) so ld.lld finds it by default.
+  for d in "$SYSROOT/usr/lib/aarch64-linux-android/$API" "$SYSROOT/usr/lib/aarch64-linux-android"; do
+    if [ -d "$d" ] && [ ! -e "$d/libpthread.a" ] && [ ! -e "$d/libpthread.so" ]; then
+      cp -f "$PREFIX/lib/libpthread.a" "$d/libpthread.a" && echo "sysroot stub -> $d/libpthread.a"
+    fi
+  done
 
   # HarfBuzz (freecad SetupFreeType requires libharfbuzz + include/harfbuzz/hb.h)
   if [ ! -f "$PREFIX/lib/libharfbuzz.a" ] && [ ! -f "$PREFIX/lib/libharfbuzz.so" ]; then
