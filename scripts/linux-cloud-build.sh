@@ -304,9 +304,12 @@ ac_cv_func_futimens=yes
 ac_cv_func_utimensat=yes
 CS
   rm -rf "$BUILD/python-cross"; mkdir -p "$BUILD/python-cross"; cd "$BUILD/python-cross"
+  # -fPIC is mandatory: the Android cross configure does not add it automatically, and
+  # without it linking libpython3.11.so fails with R_AARCH64_*_PREL_PG_HI21 relocations.
   env CONFIG_SITE="$WORK/config.site" PATH="$WORK/xtools:$PATH" \
     CC="$BIN/aarch64-linux-android31-clang" CXX="$BIN/aarch64-linux-android31-clang++" \
     AR="$BIN/llvm-ar" RANLIB="$BIN/llvm-ranlib" READELF="$WORK/xtools/aarch64-linux-android-readelf" \
+    CFLAGS="-O2 -fPIC" CXXFLAGS="-O2 -fPIC" LDFLAGS="-Wl,-z,max-page-size=16384" \
     "$SRC/cpython-$PY_VER/configure" \
       --build=x86_64-pc-linux-gnu --host=aarch64-linux-android \
       --with-build-python="$HOST_PY" --enable-shared --without-ensurepip --disable-test-modules \
