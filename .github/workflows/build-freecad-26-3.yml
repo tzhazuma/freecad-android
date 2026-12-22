@@ -118,16 +118,15 @@ jobs:
             ${{ env.WORK }}/src/coin
             ${{ env.WORK }}/gl-stubs
           key: freecad-deps-coin-arm64-v1
-          restore-keys: freecad-deps-coin-arm64-
+          restore-keys: |
+            freecad-deps-coin-arm64-
+            freecad-deps-partial-
 
       - name: "Stage: deps (FreeType, OCCT 7.9.3, ICU, Boost, Xerces-C, yaml-cpp)"
         run: bash scripts/linux-cloud-build.sh deps
 
-      - name: "Stage: gl4es + GLU + Coin3D"
-        run: bash scripts/linux-cloud-build.sh gl4es-coin
-
-      - name: Save deps/coin cache
-        if: steps.deps_restore.outputs.cache-hit != 'true'
+      - name: Save partial deps cache (even on failure for resume)
+        if: always()
         uses: actions/cache/save@v4
         with:
           path: |
@@ -136,7 +135,22 @@ jobs:
             ${{ env.WORK }}/src/GLU-master
             ${{ env.WORK }}/src/coin
             ${{ env.WORK }}/gl-stubs
-          key: freecad-deps-coin-arm64-v1
+          key: freecad-deps-partial-${{ github.run_id }}
+
+      - name: "Stage: gl4es + GLU + Coin3D"
+        run: bash scripts/linux-cloud-build.sh gl4es-coin
+
+      - name: Save deps/coin cache
+        if: always() && hashFiles('work/prefix/arm64-v8a/lib/libCoin.so') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.WORK }}/prefix/arm64-v8a
+            ${{ env.WORK }}/src/gl4es-master
+            ${{ env.WORK }}/src/GLU-master
+            ${{ env.WORK }}/src/coin
+            ${{ env.WORK }}/gl-stubs
+          key: freecad-deps-coin-arm64-v1-${{ github.run_id }}
 
       # ── Python 3.11 ─────────────────────────────────────────────────────────
       - name: Restore Python 3.11 cache
@@ -152,14 +166,14 @@ jobs:
       - name: "Stage: Python 3.11.9 host + Android cross"
         run: bash scripts/linux-cloud-build.sh python
 
-      - name: Save Python 3.11 cache
-        if: steps.py_restore.outputs.cache-hit != 'true'
+      - name: Save Python 3.11 cache (even on failure for resume)
+        if: always()
         uses: actions/cache/save@v4
         with:
           path: |
             ${{ env.WORK }}/prefix/py311-arm64-v8a
             ${{ env.WORK }}/host-py311
-          key: freecad-py311-arm64-v1
+          key: freecad-py311-arm64-v1-${{ github.run_id }}
 
       # ── FreeCAD source ──────────────────────────────────────────────────────
       - name: Restore FreeCAD source cache
@@ -167,18 +181,18 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.WORK }}/src/FreeCAD
-          key: freecad-src-${{ env.FREECAD_REF }}-v1
-          restore-keys: freecad-src-${{ env.FREECAD_REF }}-
+          key: freecad-src-${{ env.FREECAD_REF }}-v1-${{ github.run_id }}
+          restore-keys: freecad-src-${{ env.FREECAD_REF }}-v1-
 
       - name: "Stage: FreeCAD source (${{ env.FREECAD_REF }}) + 04/05 patches"
         run: bash scripts/linux-cloud-build.sh fc-src
 
       - name: Save FreeCAD source cache
-        if: steps.src_restore.outputs.cache-hit != 'true'
+        if: always()
         uses: actions/cache/save@v4
         with:
           path: ${{ env.WORK }}/src/FreeCAD
-          key: freecad-src-${{ env.FREECAD_REF }}-v1
+          key: freecad-src-${{ env.FREECAD_REF }}-v1-${{ github.run_id }}
 
       # ── FreeCAD configure + build ───────────────────────────────────────────
       - name: Restore FreeCAD build cache

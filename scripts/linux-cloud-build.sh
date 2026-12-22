@@ -112,11 +112,16 @@ deps() {
     tar -xzf "$DL/xerces.tar.gz" -C "$SRC"
   fi
   rm -rf "$BUILD/xerces-arm64-v8a"
+  # Android bionic has no linkable iconv_open() for CMake's gnuiconv probe, so use the
+  # ICU transcoder against our static ICU build in $PREFIX.
   "$CMAKE_BIN" -G Ninja -S "$SRC/xerces-c-$XERCES_VER" -B "$BUILD/xerces-arm64-v8a" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-    -DBUILD_SHARED_LIBS=OFF -Dnetwork=OFF -Dtranscoder=gnuiconv -Dthreads=ON \
-    > "$WORK/log-xerces-conf.txt" 2>&1 || { log_tail "$WORK/log-xerces-conf.txt" 60; exit 1; }
+    -DBUILD_SHARED_LIBS=OFF -Dnetwork=OFF -Dtranscoder=icu -Dthreads=ON \
+    -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_FIND_ROOT_PATH="$PREFIX" \
+    -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+    -DICU_ROOT="$PREFIX" \
+    > "$WORK/log-xerces-conf.txt" 2>&1 || { log_tail "$WORK/log-xerces-conf.txt" 80; exit 1; }
   "$CMAKE_BIN" --build "$BUILD/xerces-arm64-v8a" --target install -j"$JOBS" > "$WORK/log-xerces-make.txt" 2>&1 || { log_tail "$WORK/log-xerces-make.txt" 80; exit 1; }
 
   if [ ! -d "$SRC/yaml-cpp-0.8.0" ]; then
