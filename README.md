@@ -69,10 +69,21 @@ long (hours) and disk-hungry (tens of GB).
 #    (gl4es, Coin3D, OCCT, Boost, FreeType, HarfBuzz, Xerces-C, yaml-cpp, GLU, CPython 3.13)
 #    see scripts/ for the per-library invocations used to produce prefix/arm64-v8a/
 
-# 2. FreeCAD itself, with the Android patches applied
+# 2a. Coin3D (in a coin3d/coin checkout, before FreeCAD configure)
+cd /path/to/coin
+git apply /path/to/freecad-android/patches/coin-android/01-cmake-android-gles.patch
+git apply /path/to/freecad-android/patches/coin-android/02-gl-headers-use-gl4es.patch
+git apply /path/to/freecad-android/patches/coin-android/03-egl-bind-gles-on-android.patch
+
+# 2b. gl4es (in a ptitSeb/gl4es checkout; header uses -p0 paths include/GL/glext.h)
+cd /path/to/gl4es
+git apply -p0 /path/to/freecad-android/patches/freecad-gui/gl4es-glext-gles-align.patch
+
+# 2c. FreeCAD itself (individual 04 + 05 apply cleanly on 26.3 and main; do NOT glob *.patch,
+#     which also pulls in the archived ALL-* combined bundle and gl4es header patch)
 cd /path/to/FreeCAD
-git apply /path/to/freecad-android/patches/freecad-gui/*.patch
-git apply /path/to/freecad-android/patches/coin-android/*.patch
+git apply /path/to/freecad-android/patches/freecad-gui/04-saf-file-dialog.patch
+git apply /path/to/freecad-android/patches/freecad-gui/05-android-start-page.patch
 
 cmake -S . -B build-android \
   -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake \
