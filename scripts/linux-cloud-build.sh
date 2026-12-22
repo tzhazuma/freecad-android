@@ -188,6 +188,16 @@ gl4es_coin() {
     echo "boost headers: $(ls "$PREFIX/include/boost/iostreams/categories.hpp") iostreams: $(ls "$PREFIX/lib/libboost_iostreams.a" 2>/dev/null || echo static-or-missing)"
   fi
 
+  # Android bionic has no libpthread (pthreads live in libc), but FreeCAD's SetupBoost
+  # appends `pthread` to Boost_LIBRARIES on every UNIX, so the link asks for -lpthread.
+  # Provide an empty archive in the prefix so ld.lld resolves it as a no-op.
+  if [ ! -f "$PREFIX/lib/libpthread.a" ]; then
+    echo 'static int __fc_pthread_stub_dummy;' > "$WORK/pthread_stub.c"
+    "$BIN/aarch64-linux-android${API}-clang" -c "$WORK/pthread_stub.c" -o "$BUILD/pthread_stub.o"
+    "$BIN/llvm-ar" rcs "$PREFIX/lib/libpthread.a" "$BUILD/pthread_stub.o"
+    echo "created stub $PREFIX/lib/libpthread.a"
+  fi
+
   # HarfBuzz (freecad SetupFreeType requires libharfbuzz + include/harfbuzz/hb.h)
   if [ ! -f "$PREFIX/lib/libharfbuzz.a" ] && [ ! -f "$PREFIX/lib/libharfbuzz.so" ]; then
     echo "== [gl4es-coin] HarfBuzz 10.0.1 =="
