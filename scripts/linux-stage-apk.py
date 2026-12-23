@@ -143,6 +143,7 @@ def build_entry_shim():
             continue
         if t == "-o":
             lt.append("-o"); lt.append(os.path.join(JNI, "libFreeCAD_arm64-v8a.so")); skip_next = True
+            lt.extend(rebuilt)  # rebuilt PIC objects must precede the libraries
         elif t in main_objs:
             continue
         elif t in ("-pie", "-Wl,-pie", "-no-pie", "-Wl,-no-pie"):
@@ -154,7 +155,6 @@ def build_entry_shim():
         lt.insert(2, "-fPIC")
         lt.insert(3, "-Wl,-soname,libFreeCAD_arm64-v8a.so")
         lt.insert(4, "-Wl,-z,max-page-size=16384")
-    lt.extend(rebuilt)
     run(lt, cwd=FC_BUILD, logfile=os.path.join(WORK, "log-shim-link.txt"))
     out = os.path.join(JNI, "libFreeCAD_arm64-v8a.so")
     if not os.path.isfile(out):
