@@ -457,14 +457,59 @@ fc_src() {
   done
   # libc++ (NDK) rejects a defaulted destructor in the header when the class holds a
   # std::unique_ptr<Ui_*> with only a forward-declared Ui class (libstdc++ defers it).
-  # Move the destructor definition into the .cpp after ui_*.h is included.
-  LD_H="$FC_SRC/src/Gui/PreferencePages/DlgSettingsLightSources.h"
-  LD_CPP="$FC_SRC/src/Gui/PreferencePages/DlgSettingsLightSources.cpp"
-  if [ -f "$LD_H" ] && grep -q "~DlgSettingsLightSources() override = default;" "$LD_H"; then
-    sed -i 's/~DlgSettingsLightSources() override = default;/~DlgSettingsLightSources() override;/' "$LD_H"
-    sed -i 's|^#include "moc_DlgSettingsLightSources.cpp"|DlgSettingsLightSources::~DlgSettingsLightSources() = default;\n\n#include "moc_DlgSettingsLightSources.cpp"|' "$LD_CPP"
-    echo "patched DlgSettingsLightSources destructor for libc++"
-  fi
+  # Sweep every FreeCAD header with that pattern and move the destructor definition
+  # into the matching .cpp after its ui_*.h include (idempotent).
+  python3 - "$FC_SRC/src" <<'PYEOF'
+import os, re, sys
+root = sys.argv[1]
+patched = 0
+for dirpath, dirs, files in os.walk(root):
+    dirs[:] = [d for d in dirs if d not in (".git",)]
+    for fn in files:
+        if not fn.endswith(".h"):
+            continue
+        hp = os.path.join(dirpath, fn)
+        try:
+            hsrc = open(hp, encoding="utf-8", errors="ignore").read()
+        except Exception:
+            continue
+        if "std::unique_ptr<Ui_" not in hsrc:
+            continue
+        m = re.search(r"~(\w+)\(\)\s*override\s*=\s*default;", hsrc)
+        if not m:
+            continue
+        cls = m.group(1)
+        cpp = os.path.join(dirpath, fn[:-2] + ".cpp")
+        if not os.path.isfile(cpp):
+            continue
+        csrc = open(cpp, encoding="utf-8", errors="ignore").read()
+        mo = re.search(r'#include\s+"moc_[^"]+"', csrc)
+        if not mo:
+            continue
+        if f"{cls}::~{cls}() = default;" not in csrc and f"{cls}::~{cls}()=default;" not in csrc:
+            um = re.search(r"std::unique_ptr<(Ui_\w+)>", hsrc)
+            ui_inc = ""
+            if um:
+                ui_name = um.group(1)[3:]
+                ui_inc = f'#include "ui_{ui_name}.h"\n'
+            ns = None
+            us = re.search(r"using\s+namespace\s+([\w:]+)\s*;", csrc)
+            if us:
+                ns = us.group(1)
+            else:
+                nsm = re.findall(r"^namespace\s+([\w:]+)", hsrc, re.M)
+                if nsm:
+                    ns = nsm[-1]
+            qual = (ns + "::") if ns else ""
+            defline = f"{qual}{cls}::~{cls}() = default;\n\n"
+            csrc = csrc.replace(mo.group(0), ui_inc + defline + mo.group(0), 1)
+            open(cpp, "w").write(csrc)
+        hsrc = hsrc.replace(m.group(0), f"~{cls}() override;", 1)
+        open(hp, "w").write(hsrc)
+        patched += 1
+        print("moved destructor:", cls, os.path.relpath(hp, root))
+print("headers patched for libc++ incomplete Ui unique_ptr:", patched)
+PYEOF
   # libc++ 19 std::formatter requirements:
   #  * formatter::format must accept the templated format context (concept checks
   #    with basic_format_context<char*, char>), so make it a template on Ctx.
