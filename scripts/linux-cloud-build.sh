@@ -513,7 +513,7 @@ fc_config() {
   echo "== [fc-config] FreeCAD configure =="
   for p in "$QT_ANDROID/lib/cmake/Qt6/Qt6Config.cmake" "$QT_HOST/libexec/moc" \
            "$PY_PREFIX/lib/libpython3.11.so" "$PY_PREFIX/include/python3.11/Python.h" \
-           "$HOST_PY" "$TOOLCHAIN" "$PREFIX/lib/libCoin.so" "$PREFIX/lib/libTKernel.so"; do
+           "$HOST_PY" "$TOOLCHAIN" "$PREFIX/lib/libGLU.so" "$PREFIX/lib/libTKernel.so"; do
     [ -e "$p" ] || { echo "missing required path: $p"; exit 1; }
   done
   "$BIN/llvm-readelf" -Ws "$PY_PREFIX/lib/libpython3.11.so" > "$WORK/py-symbols.txt" 2>/dev/null \
