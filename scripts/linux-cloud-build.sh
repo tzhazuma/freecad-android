@@ -461,8 +461,11 @@ fc_config() {
            "$HOST_PY" "$TOOLCHAIN" "$PREFIX/lib/libCoin.so" "$PREFIX/lib/libTKernel.so"; do
     [ -e "$p" ] || { echo "missing required path: $p"; exit 1; }
   done
-  "$BIN/llvm-readelf" -Ws "$PY_PREFIX/lib/libpython3.11.so" | grep -q "PyObject_Type" \
+  "$BIN/llvm-readelf" -Ws "$PY_PREFIX/lib/libpython3.11.so" > "$WORK/py-symbols.txt" 2>/dev/null \
+    || { echo "ERROR: llvm-readelf failed on $PY_PREFIX/lib/libpython3.11.so"; exit 1; }
+  grep -q "PyObject_Type" "$WORK/py-symbols.txt" \
     || { echo "ERROR: $PY_PREFIX/lib/libpython3.11.so does not export PyObject_Type"; exit 1; }
+  echo "libpython symbols: $(grep -c ' FUNC ' "$WORK/py-symbols.txt") funcs, PyObject_Type exported"
   # Reconfigure IN PLACE when a previous build tree exists so compiled objects survive.
   if [ ! -f "$FC_BUILD/build.ninja" ]; then rm -rf "$FC_BUILD"; fi
   mkdir -p "$FC_BUILD"
