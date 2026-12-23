@@ -43,7 +43,7 @@ MISSING=0
 for f in lib/arm64-v8a/libFreeCADGui.so lib/arm64-v8a/libFreeCADBase.so lib/arm64-v8a/libFreeCADApp.so \
          lib/arm64-v8a/libFreeCAD_arm64-v8a.so lib/arm64-v8a/libpython3.11.so lib/arm64-v8a/libCoin.so \
          lib/arm64-v8a/libTKernel.so lib/arm64-v8a/libQt6Core_arm64-v8a.so lib/arm64-v8a/libGL.so \
-         lib/arm64-v8a/libGLU.so lib/arm64-v8a/libGLESv2.so \
+         lib/arm64-v8a/libGLU.so \
          lib/arm64-v8a/libplugins_platforms_qtforandroid_arm64-v8a.so \
          lib/arm64-v8a/Part.so lib/arm64-v8a/PartGui.so \
          assets/pylib/lib/python3.11/site-packages/PySide6/__init__.py \

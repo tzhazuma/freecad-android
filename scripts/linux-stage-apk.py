@@ -220,6 +220,11 @@ for path in sorted(glob.glob(os.path.join(PREFIX, "lib", "*.so*"))):
         if copy_lib(real, nm):
             n_prefix += 1
 log("prefix libs staged: %d" % n_prefix)
+for pyso in sorted(glob.glob(os.path.join(PY_PREFIX, "lib", "libpython3.11.so*"))):
+    if os.path.isfile(pyso):
+        shutil.copy2(os.path.realpath(pyso), os.path.join(JNI, "libpython3.11.so"))
+        log("staged libpython3.11.so <- %s" % pyso)
+        break
 
 log("== staging FreeCAD build/install libs ==")
 fc_roots = []
@@ -275,7 +280,7 @@ for cand in glob.glob(os.path.join(QT_ANDROID, "**", "Qt6Android.jar"), recursiv
 build_entry_shim()
 
 log("== NEEDED closure ==")
-lib_dirs = [os.path.join(QT_ANDROID, "lib"), os.path.join(PREFIX, "lib"),
+lib_dirs = [os.path.join(QT_ANDROID, "lib"), os.path.join(PREFIX, "lib"), os.path.join(PY_PREFIX, "lib"),
             os.path.join(SYSROOT, "usr", "lib", "aarch64-linux-android"),
             os.path.join(FC_BUILD, "lib"), os.path.join(FC_INSTALL, "lib")]
 changed = True
@@ -308,6 +313,11 @@ while changed and iters < 12:
                 changed = True
             else:
                 log("  closure: UNRESOLVED %s (needed by %s)" % (nm, os.path.basename(path)))
+if not os.path.exists(os.path.join(JNI, "libc++_shared.so")):
+    cxxso = os.path.join(SYSROOT, "usr", "lib", "aarch64-linux-android", "libc++_shared.so")
+    if os.path.isfile(cxxso):
+        shutil.copy2(cxxso, os.path.join(JNI, "libc++_shared.so"))
+        log("staged libc++_shared.so from NDK sysroot")
 log("jniLibs count: %d" % len(glob.glob(os.path.join(JNI, "*.so"))))
 
 log("== stripping jniLibs ==")
