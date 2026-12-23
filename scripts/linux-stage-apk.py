@@ -146,8 +146,8 @@ def build_entry_shim():
         if "-o" in ct:
             ci = ct.index("-o")
             ct[ci + 1] = new_obj
-        if "-fPIC" not in ct:
-            ct.insert(1, "-fPIC")
+        ct = [x for x in ct if x not in ("-fPIE", "-fpie", "-fPIC", "-fpic", "-pie")]
+        ct.append("-fPIC")
         run(ct, cwd=FC_BUILD, logfile=os.path.join(WORK, "log-shim-compile.txt"))
         run([OBJCOPY, "--redefine-sym", "main=freecad_gui_main", new_obj], check=True)
         rebuilt.append(new_obj)
