@@ -33,6 +33,9 @@ grep -E "^package:|sdkVersion|targetSdkVersion|native-code|application-label" "$
 grep -q "^package: name='org.freecad.android'" "$OUT/badging.txt" || { echo "ERROR: package name mismatch"; exit 1; }
 grep -q "versionName='${FREECAD_REF}'" "$OUT/badging.txt" || { echo "ERROR: versionName is not ${FREECAD_REF}"; exit 1; }
 grep -q "native-code: 'arm64-v8a'" "$OUT/badging.txt" || { echo "ERROR: native-code arm64-v8a missing"; exit 1; }
+SDKVER="$(grep -oE "^sdkVersion:'[0-9]+'" "$OUT/badging.txt" | grep -oE "[0-9]+" | head -1)"
+echo "minSdk=$SDKVER"
+[ -n "$SDKVER" ] && [ "$SDKVER" -ge 30 ] || { echo "ERROR: minSdk $SDKVER < 30 (libpython3.11 built for API 31 needs bionic API 30+ symbols)"; exit 1; }
 
 unzip -l "$OUT/$APK_NAME" > "$OUT/apk-contents.txt"
 echo "== required files inside APK =="
