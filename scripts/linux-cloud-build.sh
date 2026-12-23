@@ -505,7 +505,8 @@ fc_config() {
     echo "installed Eigen3 headers into prefix"
   fi
   if [ -f "$FC_BUILD/build.ninja" ] && [ -f "$FC_BUILD/CMakeCache.txt" ] \
-     && grep -q "^BUILD_DYNAMIC_LINK_PYTHON:BOOL=ON" "$FC_BUILD/CMakeCache.txt"; then
+     && grep -q "^BUILD_DYNAMIC_LINK_PYTHON:BOOL=ON" "$FC_BUILD/CMakeCache.txt" \
+     && grep -q "allow-shlib-undefined" "$FC_BUILD/CMakeCache.txt"; then
     echo "== [fc-config] existing build.ninja (with BUILD_DYNAMIC_LINK_PYTHON=ON) found, skipping configure =="
     return 0
   fi
@@ -526,6 +527,7 @@ fc_config() {
   set +e
   "$CMAKE_BIN" -S "$FC_SRC" -B "$FC_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_EXE_LINKER_FLAGS="-Wl,--allow-shlib-undefined" \
     -DCMAKE_C_FLAGS="-I$SRC/gl4es-master/include -I$SRC/GLU-master/include" \
     -DCMAKE_CXX_FLAGS="-I$SRC/gl4es-master/include -I$SRC/GLU-master/include" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \

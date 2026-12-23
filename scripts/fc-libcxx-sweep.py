@@ -18,7 +18,12 @@ import sys
 DTOR_DEFAULT_RE = re.compile(
     r"(?m)^([ \t]*)((?:virtual\s+)?)~(\w+)\(\)\s*(override\s*)?=\s*default\s*;"
 )
-CLASS_RE = re.compile(r"(?m)^[ \t]*(?:class|struct)[ \t]+(\w+)[^\n;{}]*\n?[ \t]*\{")
+# Handles export macros between `class` and the class name: `class GuiExport Foo : public Bar`.
+CLASS_RE = re.compile(
+    r"(?m)^[ \t]*(?:class|struct)[ \t]+"
+    r"(?:[A-Za-z_]\w*(?:\s*\([^)]*\))?[ \t]+(?!(?:final|override)\b))*"
+    r"([A-Za-z_]\w*)[^\n;{}]*\n?[ \t]*\{"
+)
 MEMBER_RE = re.compile(r"std::unique_ptr<\s*(?:Ui_\w+|Ui::\w+)\s*>")
 
 
@@ -99,6 +104,10 @@ def enclosing_class(clean, pos):
     if not best:
         return None
     return best.start(), best.group(1), best.end() - 1  # start, name, open brace pos
+
+
+def all_classes(clean):
+    return [(m.start(), m.group(1), m.end() - 1) for m in CLASS_RE.finditer(clean)]
 
 
 def process_file(hp, cpp):
