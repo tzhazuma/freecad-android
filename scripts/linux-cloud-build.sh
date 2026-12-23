@@ -447,6 +447,16 @@ fc_src() {
       echo "ERROR: patch $p does not apply"; exit 1
     fi
   done
+  # libc++ (NDK) rejects a defaulted destructor in the header when the class holds a
+  # std::unique_ptr<Ui_*> with only a forward-declared Ui class (libstdc++ defers it).
+  # Move the destructor definition into the .cpp after ui_*.h is included.
+  LD_H="$FC_SRC/src/Gui/PreferencePages/DlgSettingsLightSources.h"
+  LD_CPP="$FC_SRC/src/Gui/PreferencePages/DlgSettingsLightSources.cpp"
+  if [ -f "$LD_H" ] && grep -q "~DlgSettingsLightSources() override = default;" "$LD_H"; then
+    sed -i 's/~DlgSettingsLightSources() override = default;/~DlgSettingsLightSources() override;/' "$LD_H"
+    sed -i 's|^#include "moc_DlgSettingsLightSources.cpp"|DlgSettingsLightSources::~DlgSettingsLightSources() = default;\n\n#include "moc_DlgSettingsLightSources.cpp"|' "$LD_CPP"
+    echo "patched DlgSettingsLightSources destructor for libc++"
+  fi
   echo "submodules: $(git submodule status | wc -l)"
 }
 
