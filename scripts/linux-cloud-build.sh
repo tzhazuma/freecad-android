@@ -188,6 +188,21 @@ gl4es_coin() {
     echo "boost headers: $(ls "$PREFIX/include/boost/iostreams/categories.hpp") iostreams: $(ls "$PREFIX/lib/libboost_iostreams.a" 2>/dev/null || echo static-or-missing)"
   fi
 
+  # FreeCAD links static libicuuc.a + libicui18n.a but not libicudata.a (FindICU has no
+  # data component), and static archives don't pull siblings via DT_NEEDED, so
+  # icudt74_dat stays undefined. Merge the data objects into both archives.
+  if [ -f "$PREFIX/lib/libicudata.a" ] && [ ! -f "$PREFIX/.icu-data-merged" ]; then
+    echo "== [gl4es-coin] merge ICU data objects into libicuuc.a/libicui18n.a =="
+    rm -rf "$BUILD/icudata-x"; mkdir -p "$BUILD/icudata-x"
+    (cd "$BUILD/icudata-x" && "$BIN/llvm-ar" x "$PREFIX/lib/libicudata.a")
+    for a in libicuuc.a libicui18n.a; do
+      "$BIN/llvm-ar" rs "$PREFIX/lib/$a" "$BUILD/icudata-x"/*.o
+    done
+    touch "$PREFIX/.icu-data-merged"
+    echo "merged $(ls "$BUILD/icudata-x" | wc -l) ICU data objects"
+  fi
+  [ -f "$PREFIX/lib/libicudata.a" ] || echo "NOTE: libicudata.a not present in prefix"
+
   # Android bionic has no libpthread (pthreads live in libc), but FreeCAD's SetupBoost
   # appends `pthread` to Boost_LIBRARIES on every UNIX, so the link asks for -lpthread.
   # Provide an empty archive in the prefix so ld.lld resolves it as a no-op.
