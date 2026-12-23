@@ -463,87 +463,7 @@ fc_src() {
   # std::unique_ptr<Ui_*> with only a forward-declared Ui class (libstdc++ defers it).
   # Sweep every FreeCAD header with that pattern and move the destructor definition
   # into the matching .cpp after its ui_*.h include (idempotent).
-  python3 - "$FC_SRC/src" <<'PYEOF'
-import os, re, sys
-root = sys.argv[1]
-patched = 0
-
-def enclosing_class(src, pos):
-    # class/struct definition at the start of a line (comments like "* This class implements"
-    # must not match; an unanchored regex previously matched the word "implements").
-    best = None
-    for m in re.finditer(r"(?m)^[ \t]*(?:class|struct)\s+(\w+)[^\n;{}]*\n?[ \t]*\{", src[:pos]):
-        best = m
-    return best
-
-for dirpath, dirs, files in os.walk(root):
-    dirs[:] = [d for d in dirs if d not in (".git",)]
-    for fn in files:
-        if not fn.endswith(".h"):
-            continue
-        hp = os.path.join(dirpath, fn)
-        try:
-            hsrc = open(hp, encoding="utf-8", errors="ignore").read()
-        except Exception:
-            continue
-        if "std::unique_ptr<Ui_" not in hsrc:
-            continue
-        cpp = os.path.join(dirpath, fn[:-2] + ".cpp")
-        if not os.path.isfile(cpp):
-            continue
-        csrc = open(cpp, encoding="utf-8", errors="ignore").read()
-        todo = []
-        # 1) destructors defaulted in the header (with or without override/virtual)
-        while True:
-            m = re.search(r"(?:virtual\s+)?~(\w+)\(\)\s*(?:override\s*)?=\s*default;", hsrc)
-            if not m:
-                break
-            cls = m.group(1)
-            repl = f"~{cls}() override;" if "override" in m.group(0) else f"~{cls}();"
-            hsrc = hsrc[:m.start()] + repl + hsrc[m.end():]
-            todo.append(cls)
-        # 2) classes holding unique_ptr<Ui_*> with no destructor declared at all
-        inserts = []
-        for mm in list(re.finditer(r"std::unique_ptr<(Ui_\w+)>", hsrc)):
-            cm = enclosing_class(hsrc, mm.start())
-            if not cm:
-                continue
-            cls = cm.group(2)
-            region = hsrc[cm.end():mm.start()]
-            if re.search(r"~\s*" + re.escape(cls) + r"\s*\(", region):
-                continue
-            pub = re.search(r"\bpublic\s*:", region)
-            inspos = cm.end() + pub.end() if pub else cm.end()
-            inserts.append((inspos, cls))
-        for inspos, cls in sorted(inserts, key=lambda t: -t[0]):
-            hsrc = hsrc[:inspos] + f"\n    ~{cls}();" + hsrc[inspos:]
-            todo.append(cls)
-        if not todo:
-            continue
-        open(hp, "w").write(hsrc)
-        for cls in dict.fromkeys(todo):
-            if f"{cls}::~{cls}() = default;" in csrc:
-                continue
-            mo = re.search(r'#include\s+"moc_[^"]+"', csrc)
-            um = re.search(r"std::unique_ptr<(Ui_\w+)>", hsrc)
-            ui_inc = f'#include "ui_{um.group(1)[3:]}.h"\n' if um else ""
-            us = re.search(r"using\s+namespace\s+([\w:]+)\s*;", csrc)
-            if us:
-                ns = us.group(1)
-            else:
-                nsm = re.findall(r"^namespace\s+([\w:]+)", hsrc, re.M)
-                ns = nsm[-1] if nsm else None
-            qual = (ns + "::") if ns else ""
-            defline = f"{qual}{cls}::~{cls}() = default;\n\n"
-            if mo:
-                csrc = csrc.replace(mo.group(0), ui_inc + defline + mo.group(0), 1)
-            else:
-                csrc += "\n" + ui_inc + defline
-            patched += 1
-            print("dtor defined out-of-line:", cls, os.path.relpath(hp, root))
-        open(cpp, "w").write(csrc)
-print("headers patched for libc++ incomplete Ui unique_ptr:", patched)
-PYEOF
+  python3 "$REPO_ROOT/scripts/fc-libcxx-sweep.py" "$FC_SRC/src"
   # libc++ 19 std::formatter requirements:
   #  * formatter::format must accept the templated format context (concept checks
   #    with basic_format_context<char*, char>), so make it a template on Ctx.
@@ -698,18 +618,26 @@ fc_config() {
 
 fc_build() {
   export LIBRARY_PATH="$PREFIX/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
-  echo "== [fc-build] FreeCAD build =="
+  echo "== [fc-build] FreeCAD build (ninja -k 0) =="
   set +e
-  "$CMAKE_BIN" --build "$FC_BUILD" -j"$JOBS" > "$WORK/log-fc-build.txt" 2>&1
+  # -k 0: keep building all independent targets after an error so one run surfaces every
+  # remaining compile error and links everything whose deps succeeded.
+  "$CMAKE_BIN" --build "$FC_BUILD" -j"$JOBS" -- -k 0 > "$WORK/log-fc-build.txt" 2>&1
   rc=$?
   set -e
   if [ $rc -ne 0 ]; then
     echo "BUILD FAILED rc=$rc"
-    grep -n -E "error:|FAILED:|fatal error" "$WORK/log-fc-build.txt" | tail -40 || true
-    log_tail "$WORK/log-fc-build.txt" 80
+    echo "== distinct error lines =="
+    grep -E "error:" "$WORK/log-fc-build.txt" | sed 's/^.*error: //' | sort | uniq -c | sort -rn | head -50 || true
+    echo "== failed targets =="
+    grep -E "^FAILED:" "$WORK/log-fc-build.txt" | head -60 || true
+    echo "== progress markers =="
+    grep -oE "\[[0-9]+/[0-9]+\]" "$WORK/log-fc-build.txt" | tail -2 || true
+    log_tail "$WORK/log-fc-build.txt" 40
     exit $rc
   fi
-  echo "build OK"; ls -la "$FC_BUILD/lib"/libFreeCAD*.so "$FC_BUILD/bin/FreeCAD" 2>/dev/null || true
+  echo "build OK"; grep -oE "\[[0-9]+/[0-9]+\]" "$WORK/log-fc-build.txt" | tail -1 || true
+  ls -la "$FC_BUILD/lib"/libFreeCAD*.so "$FC_BUILD/bin/FreeCAD" 2>/dev/null || true
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
