@@ -98,12 +98,15 @@ def namespace_stack_at(clean, pos):
 
 
 def enclosing_class(clean, pos):
+    """Innermost class/struct whose brace body actually contains pos (nested classes aware)."""
     best = None
     for m in CLASS_RE.finditer(clean[:pos]):
-        best = m
-    if not best:
-        return None
-    return best.start(), best.group(1), best.end() - 1  # start, name, open brace pos
+        open_pos = m.end() - 1
+        close_pos = matching_brace(clean, open_pos)
+        if close_pos < 0 or close_pos <= pos:
+            continue
+        best = (m.start(), m.group(1), open_pos)  # later (inner) definition wins
+    return best
 
 
 def all_classes(clean):
