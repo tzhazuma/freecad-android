@@ -464,6 +464,22 @@ fc_src() {
   # Sweep every FreeCAD header with that pattern and move the destructor definition
   # into the matching .cpp after its ui_*.h include (idempotent).
   python3 "$REPO_ROOT/scripts/fc-libcxx-sweep.py" "$FC_SRC/src"
+  # Android clang defines __linux__, so FreeCAD's FC_OS_LINUX path is taken; Sketcher's
+  # FontProvider.cpp then requires host fontconfig headers (not present on Android).
+  # Exclude Android from the Linux/BSD fontconfig branches so the portable Qt fallback runs.
+  python3 - "$FC_SRC/src/Mod/Sketcher/Gui/FontProvider.cpp" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8", errors="ignore").read()
+old = "#if defined(FC_OS_LINUX) || defined(FC_OS_BSD)"
+new = "#if (defined(FC_OS_LINUX) || defined(FC_OS_BSD)) && !defined(__ANDROID__)"
+if old in s:
+    s = s.replace(old, new)
+    open(p, "w", encoding="utf-8").write(s)
+    print("patched FontProvider.cpp:", new)
+else:
+    print("FontProvider.cpp already Android-guarded")
+PYEOF
   # libc++ 19 std::formatter requirements:
   #  * formatter::format must accept the templated format context (concept checks
   #    with basic_format_context<char*, char>), so make it a template on Ctx.
