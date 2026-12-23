@@ -446,6 +446,10 @@ fc_src() {
   cd "$FC_SRC"
   git rev-parse HEAD | tee "$WORK/freecad-commit.txt"
   git submodule update --init --recursive --depth 1 > "$WORK/log-fc-submodules.txt" 2>&1 || { log_tail "$WORK/log-fc-submodules.txt" 60; exit 1; }
+  # Deterministic source stage: discard any edits from earlier runs (patch application and
+  # libc++ source sweeps) before re-applying them, so a bad sweep can never persist in cache.
+  git checkout -- . 2>/dev/null || true
+  git submodule foreach --quiet --recursive 'git checkout -- .' 2>/dev/null || true
   for p in 04-saf-file-dialog.patch 05-android-start-page.patch; do
     if git apply --check "$REPO_ROOT/patches/freecad-gui/$p" 2>/dev/null; then
       git apply "$REPO_ROOT/patches/freecad-gui/$p"; echo "applied $p"
@@ -465,8 +469,10 @@ root = sys.argv[1]
 patched = 0
 
 def enclosing_class(src, pos):
+    # class/struct definition at the start of a line (comments like "* This class implements"
+    # must not match; an unanchored regex previously matched the word "implements").
     best = None
-    for m in re.finditer(r"\b(class|struct)\s+(\w+)[^;{}]*\{", src[:pos]):
+    for m in re.finditer(r"(?m)^[ \t]*(?:class|struct)\s+(\w+)[^\n;{}]*\n?[ \t]*\{", src[:pos]):
         best = m
     return best
 
