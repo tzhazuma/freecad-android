@@ -457,6 +457,28 @@ fc_src() {
     sed -i 's|^#include "moc_DlgSettingsLightSources.cpp"|DlgSettingsLightSources::~DlgSettingsLightSources() = default;\n\n#include "moc_DlgSettingsLightSources.cpp"|' "$LD_CPP"
     echo "patched DlgSettingsLightSources destructor for libc++"
   fi
+  # libc++ 19 std::formatter requirements:
+  #  * formatter::format must accept the templated format context (concept checks
+  #    with basic_format_context<char*, char>), so make it a template on Ctx.
+  #  * Value.h:391 formats a Value inside Value.h BEFORE the std::formatter<Value>
+  #    specialization at the end of the file exists -> pass found->toString().
+  python3 - "$FC_SRC/src/Gui/StyleParameters/Value.h" <<'PYEOF'
+import sys
+p = sys.argv[1]
+src = open(p).read()
+orig = src
+src = src.replace(
+    'Diagnostics::report("Argument \'{}\' must be {}, got {}", name, valueTypeName<T>(), *found);',
+    'Diagnostics::report("Argument \'{}\' must be {}, got {}", name, valueTypeName<T>(), found->toString());')
+src = src.replace(
+    "    auto format(const Gui::StyleParameters::Value& value, std::format_context& ctx) const\n",
+    "    template <class Ctx>\n    auto format(const Gui::StyleParameters::Value& value, Ctx& ctx) const\n")
+if src != orig:
+    open(p, "w").write(src)
+    print("patched Value.h for libc++ std::formatter")
+else:
+    print("Value.h already patched")
+PYEOF
   echo "submodules: $(git submodule status | wc -l)"
 }
 
