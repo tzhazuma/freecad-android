@@ -92,6 +92,22 @@ if p.returncode != 0:
         log("  " + line)
 
 # ── 2. entry shim libFreeCAD_arm64-v8a.so ───────────────────────────────────
+def compiler_argv(cmdline):
+    import shlex
+    raw = shlex.split(cmdline)
+    start = 0
+    for i, tok in enumerate(raw):
+        b = os.path.basename(tok)
+        if b.startswith("clang++") or b in ("c++", "clang") or "/clang++" in tok:
+            start = i
+            break
+    argv = []
+    for tok in raw[start:]:
+        if tok == "&&":
+            break
+        argv.append(tok)
+    return argv
+
 def build_entry_shim():
     freecad_bin = os.path.join(FC_BUILD, "bin", "FreeCAD")
     if not os.path.isfile(freecad_bin):
@@ -107,7 +123,7 @@ def build_entry_shim():
         log("ERROR: bin/FreeCAD link command not found in ninja commands")
         raise SystemExit(1)
     import shlex
-    toks = shlex.split(link_line)
+    toks = compiler_argv(link_line)
     # output
     out_idx = toks.index("-o")
     objs = [t for t in toks if t.endswith(".o")]
@@ -125,7 +141,7 @@ def build_entry_shim():
         if not comp:
             log("ERROR: compile command for %s not found" % obj)
             raise SystemExit(1)
-        ct = shlex.split(comp)
+        ct = compiler_argv(comp)
         new_obj = os.path.join(SHIM_DIR, os.path.basename(obj))
         if "-o" in ct:
             ci = ct.index("-o")
@@ -150,11 +166,14 @@ def build_entry_shim():
             continue
         else:
             lt.append(t)
+    if not lt or "clang" not in os.path.basename(lt[0]):
+        raise SystemExit("ERROR: unexpected link argv head: %r" % (lt[:5],))
+    lt.extend(rebuilt) if False else None
+    extra_flags = []
     if "-shared" not in lt:
-        lt.insert(1, "-shared")
-        lt.insert(2, "-fPIC")
-        lt.insert(3, "-Wl,-soname,libFreeCAD_arm64-v8a.so")
-        lt.insert(4, "-Wl,-z,max-page-size=16384")
+        extra_flags.append("-shared")
+    extra_flags.extend(["-fPIC", "-Wl,-soname,libFreeCAD_arm64-v8a.so", "-Wl,-z,max-page-size=16384"])
+    lt[1:1] = extra_flags
     run(lt, cwd=FC_BUILD, logfile=os.path.join(WORK, "log-shim-link.txt"))
     out = os.path.join(JNI, "libFreeCAD_arm64-v8a.so")
     if not os.path.isfile(out):
@@ -242,6 +261,12 @@ for g in qt_plugin_globs:
         if not os.path.exists(os.path.join(JNI, base)):
             shutil.copy2(path, os.path.join(JNI, base)); n_plug += 1
 log("Qt plugins staged: %d" % n_plug)
+for pth in sorted(glob.glob(os.path.join(QT_ANDROID, "plugins", "platforms", "*qtforandroid*.so"))):
+    canon = os.path.join(JNI, "libplugins_platforms_qtforandroid_arm64-v8a.so")
+    if not os.path.exists(canon):
+        shutil.copy2(pth, canon)
+        log("canonical qtforandroid plugin copied from %s" % os.path.basename(pth))
+log("platform plugin files in JNI: %s" % sorted(os.path.basename(x) for x in glob.glob(os.path.join(JNI, "*platform*qtforandroid*.so"))))
 for cand in glob.glob(os.path.join(QT_ANDROID, "**", "Qt6Android.jar"), recursive=True):
     shutil.copy2(cand, os.path.join(APP, "app", "libs", "Qt6Android.jar"))
     log("Qt6Android.jar <- %s (%d bytes)" % (cand, os.path.getsize(cand)))
