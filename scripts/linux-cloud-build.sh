@@ -463,6 +463,13 @@ fc_src() {
 import os, re, sys
 root = sys.argv[1]
 patched = 0
+
+def enclosing_class(src, pos):
+    best = None
+    for m in re.finditer(r"\b(class|struct)\s+(\w+)[^;{}]*\{", src[:pos]):
+        best = m
+    return best
+
 for dirpath, dirs, files in os.walk(root):
     dirs[:] = [d for d in dirs if d not in (".git",)]
     for fn in files:
@@ -475,39 +482,60 @@ for dirpath, dirs, files in os.walk(root):
             continue
         if "std::unique_ptr<Ui_" not in hsrc:
             continue
-        m = re.search(r"~(\w+)\(\)\s*override\s*=\s*default;", hsrc)
-        if not m:
-            continue
-        cls = m.group(1)
         cpp = os.path.join(dirpath, fn[:-2] + ".cpp")
         if not os.path.isfile(cpp):
             continue
         csrc = open(cpp, encoding="utf-8", errors="ignore").read()
-        mo = re.search(r'#include\s+"moc_[^"]+"', csrc)
-        if not mo:
+        todo = []
+        # 1) destructors defaulted in the header (with or without override/virtual)
+        while True:
+            m = re.search(r"(?:virtual\s+)?~(\w+)\(\)\s*(?:override\s*)?=\s*default;", hsrc)
+            if not m:
+                break
+            cls = m.group(1)
+            repl = f"~{cls}() override;" if "override" in m.group(0) else f"~{cls}();"
+            hsrc = hsrc[:m.start()] + repl + hsrc[m.end():]
+            todo.append(cls)
+        # 2) classes holding unique_ptr<Ui_*> with no destructor declared at all
+        inserts = []
+        for mm in list(re.finditer(r"std::unique_ptr<(Ui_\w+)>", hsrc)):
+            cm = enclosing_class(hsrc, mm.start())
+            if not cm:
+                continue
+            cls = cm.group(2)
+            region = hsrc[cm.end():mm.start()]
+            if re.search(r"~\s*" + re.escape(cls) + r"\s*\(", region):
+                continue
+            pub = re.search(r"\bpublic\s*:", region)
+            inspos = cm.end() + pub.end() if pub else cm.end()
+            inserts.append((inspos, cls))
+        for inspos, cls in sorted(inserts, key=lambda t: -t[0]):
+            hsrc = hsrc[:inspos] + f"\n    ~{cls}();" + hsrc[inspos:]
+            todo.append(cls)
+        if not todo:
             continue
-        if f"{cls}::~{cls}() = default;" not in csrc and f"{cls}::~{cls}()=default;" not in csrc:
+        open(hp, "w").write(hsrc)
+        for cls in dict.fromkeys(todo):
+            if f"{cls}::~{cls}() = default;" in csrc:
+                continue
+            mo = re.search(r'#include\s+"moc_[^"]+"', csrc)
             um = re.search(r"std::unique_ptr<(Ui_\w+)>", hsrc)
-            ui_inc = ""
-            if um:
-                ui_name = um.group(1)[3:]
-                ui_inc = f'#include "ui_{ui_name}.h"\n'
-            ns = None
+            ui_inc = f'#include "ui_{um.group(1)[3:]}.h"\n' if um else ""
             us = re.search(r"using\s+namespace\s+([\w:]+)\s*;", csrc)
             if us:
                 ns = us.group(1)
             else:
                 nsm = re.findall(r"^namespace\s+([\w:]+)", hsrc, re.M)
-                if nsm:
-                    ns = nsm[-1]
+                ns = nsm[-1] if nsm else None
             qual = (ns + "::") if ns else ""
             defline = f"{qual}{cls}::~{cls}() = default;\n\n"
-            csrc = csrc.replace(mo.group(0), ui_inc + defline + mo.group(0), 1)
-            open(cpp, "w").write(csrc)
-        hsrc = hsrc.replace(m.group(0), f"~{cls}() override;", 1)
-        open(hp, "w").write(hsrc)
-        patched += 1
-        print("moved destructor:", cls, os.path.relpath(hp, root))
+            if mo:
+                csrc = csrc.replace(mo.group(0), ui_inc + defline + mo.group(0), 1)
+            else:
+                csrc += "\n" + ui_inc + defline
+            patched += 1
+            print("dtor defined out-of-line:", cls, os.path.relpath(hp, root))
+        open(cpp, "w").write(csrc)
 print("headers patched for libc++ incomplete Ui unique_ptr:", patched)
 PYEOF
   # libc++ 19 std::formatter requirements:
