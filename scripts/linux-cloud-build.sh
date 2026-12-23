@@ -450,8 +450,9 @@ fc_config() {
     [ -d /usr/share/eigen3/cmake ] && cp -r /usr/share/eigen3/cmake "$PREFIX/share/eigen3/cmake"
     echo "installed Eigen3 headers into prefix"
   fi
-  if [ -f "$FC_BUILD/build.ninja" ] && [ -f "$FC_BUILD/CMakeCache.txt" ]; then
-    echo "== [fc-config] existing build.ninja found, skipping configure =="
+  if [ -f "$FC_BUILD/build.ninja" ] && [ -f "$FC_BUILD/CMakeCache.txt" ] \
+     && grep -q "^BUILD_DYNAMIC_LINK_PYTHON:BOOL=ON" "$FC_BUILD/CMakeCache.txt"; then
+    echo "== [fc-config] existing build.ninja (with BUILD_DYNAMIC_LINK_PYTHON=ON) found, skipping configure =="
     return 0
   fi
   echo "== [fc-config] FreeCAD configure =="
@@ -460,7 +461,11 @@ fc_config() {
            "$HOST_PY" "$TOOLCHAIN" "$PREFIX/lib/libCoin.so" "$PREFIX/lib/libTKernel.so"; do
     [ -e "$p" ] || { echo "missing required path: $p"; exit 1; }
   done
-  rm -rf "$FC_BUILD"; mkdir -p "$FC_BUILD"
+  "$BIN/llvm-readelf" -Ws "$PY_PREFIX/lib/libpython3.11.so" | grep -q "PyObject_Type" \
+    || { echo "ERROR: $PY_PREFIX/lib/libpython3.11.so does not export PyObject_Type"; exit 1; }
+  # Reconfigure IN PLACE when a previous build tree exists so compiled objects survive.
+  if [ ! -f "$FC_BUILD/build.ninja" ]; then rm -rf "$FC_BUILD"; fi
+  mkdir -p "$FC_BUILD"
   set +e
   "$CMAKE_BIN" -S "$FC_SRC" -B "$FC_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
@@ -476,9 +481,12 @@ fc_config() {
     -DPython3_EXECUTABLE="$HOST_PY" \
     -DPython3_INCLUDE_DIR="$PY_PREFIX/include/python3.11" \
     -DPython3_LIBRARY="$PY_PREFIX/lib/libpython3.11.so" \
+    -DPython3_LIBRARIES="$PY_PREFIX/lib/libpython3.11.so" \
     -DPython_EXECUTABLE="$HOST_PY" \
     -DPython_INCLUDE_DIR="$PY_PREFIX/include/python3.11" \
     -DPython_LIBRARY="$PY_PREFIX/lib/libpython3.11.so" \
+    -DPython_LIBRARIES="$PY_PREFIX/lib/libpython3.11.so" \
+    -DBUILD_DYNAMIC_LINK_PYTHON=ON \
     -DBUILD_GUI=ON \
     -DBUILD_FLAT_MESH=OFF \
     -DBUILD_CAM=OFF \
