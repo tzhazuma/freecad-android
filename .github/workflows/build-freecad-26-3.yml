@@ -72,10 +72,8 @@ jobs:
           ls "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
           cmake --version | head -1; ninja --version; java -version 2>&1 | head -1
 
-      - name: Gradle Maven mirror init script
-        run: |
-          mkdir -p ~/.gradle/init.d
-          cp .github/maven-mirror.gradle ~/.gradle/init.d/maven-mirror.gradle
+      - name: Ensure clean Gradle init.d (settings.gradle already declares google + mavenCentral)
+        run: rm -f ~/.gradle/init.d/maven-mirror.gradle
 
       # ── Qt 6.8.3 ────────────────────────────────────────────────────────────
       - name: Restore Qt 6.8.3 cache

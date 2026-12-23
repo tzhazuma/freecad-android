@@ -12,6 +12,7 @@ export QT_ANDROID_DIR="${QT_ANDROID_DIR:-$WORK/Qt/6.8.3/android_arm64_v8a}"
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
 
 cd "$APP"
+rm -f "$HOME"/.gradle/init.d/maven-mirror.gradle 2>/dev/null || true
 chmod +x gradlew
 set +e
 ./gradlew --no-daemon --stacktrace :app:assembleDebug > "$WORK/log-gradle.txt" 2>&1
