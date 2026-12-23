@@ -243,9 +243,17 @@ gl4es_coin() {
     "$CMAKE_BIN" --build "$BUILD/harfbuzz-arm64-v8a" --target install -j"$JOBS" > "$WORK/log-harfbuzz-make.txt" 2>&1 || { log_tail "$WORK/log-harfbuzz-make.txt" 80; exit 1; }
     ls -la "$PREFIX/lib/libharfbuzz"* "$PREFIX/include/harfbuzz/hb.h"
   fi
-  if [ -f "$PREFIX/lib/libCoin.so" ] && [ -f "$PREFIX/lib/libGLU.so" ] && [ -f "$PREFIX/lib/libGL.so" ] && [ -d "$SRC/gl4es-master" ]; then
-    echo "== [gl4es-coin] Coin/GLU/gl4es already installed, skipping =="
-    ls -la "$PREFIX/lib/libCoin"* 2>/dev/null || true
+  # FreeCAD 26.3 with FREECAD_USE_EXTERNAL_COIN_PIVY=OFF builds and uses its bundled
+  # src/3rdParty/coin (target Coin). An external coin3d/coin install in the prefix shadows
+  # the bundled Coin headers (different SbPList ABI: SbPList::invalidIndex/expandindex are
+  # undefined at libFreeCADGui link), so remove the external Coin from the prefix.
+  if [ -d "$PREFIX/include/Inventor" ] || [ -f "$PREFIX/lib/libCoin.so" ]; then
+    echo "== [gl4es-coin] removing external Coin from prefix (FreeCAD uses bundled 3rdParty/coin) =="
+    rm -rf "$PREFIX/include/Inventor" "$PREFIX/lib/libCoin.so"* "$PREFIX/lib/cmake/Coin"* \
+           "$PREFIX/share/Coin"* "$PREFIX/lib/pkgconfig/Coin"* 2>/dev/null || true
+  fi
+  if [ -f "$PREFIX/lib/libGLU.so" ] && [ -f "$PREFIX/lib/libGL.so" ] && [ -d "$SRC/gl4es-master" ]; then
+    echo "== [gl4es-coin] gl4es/GLU/GLX already installed, skipping external Coin build =="
     return 0
   fi
   echo "== [gl4es-coin] gl4es pinned afa2a346 + patch =="
