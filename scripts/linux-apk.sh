@@ -34,7 +34,7 @@ grep -E "^package:|sdkVersion|targetSdkVersion|native-code|application-label" "$
 grep -q "^package: name='org.freecad.android'" "$OUT/badging.txt" || { echo "ERROR: package name mismatch"; exit 1; }
 grep -q "versionName='${FREECAD_REF}'" "$OUT/badging.txt" || { echo "ERROR: versionName is not ${FREECAD_REF}"; exit 1; }
 grep -q "native-code: 'arm64-v8a'" "$OUT/badging.txt" || { echo "ERROR: native-code arm64-v8a missing"; exit 1; }
-SDKVER="$(grep -oE "^sdkVersion:'[0-9]+'" "$OUT/badging.txt" | grep -oE "[0-9]+" | head -1)"
+SDKVER="$(grep -oE "^(sdkVersion|minSdkVersion):'[0-9]+'" "$OUT/badging.txt" | grep -oE "[0-9]+" | head -1 || true)"
 echo "minSdk=$SDKVER"
 [ -n "$SDKVER" ] && [ "$SDKVER" -ge 30 ] || { echo "ERROR: minSdk $SDKVER < 30 (libpython3.11 built for API 31 needs bionic API 30+ symbols)"; exit 1; }
 
@@ -100,7 +100,18 @@ if bad_own:
     sys.exit(1)
 PY
 
-echo "== zipalign -c -P 16 4 =="
+echo "== zipalign ensure + -c -P 16 4 =="
+if ! "$BT/zipalign" -c -P 16 4 "$OUT/$APK_NAME" >/dev/null 2>&1; then
+  echo "Running zipalign -P 16 and re-signing with debug key before check..."
+  "$BT/zipalign" -f -P 16 4 "$OUT/$APK_NAME" "$OUT/aligned.apk"
+  mv "$OUT/aligned.apk" "$OUT/$APK_NAME"
+  KS="$HOME/.android/debug.keystore"
+  if [ ! -f "$KS" ]; then
+    keytool -genkeypair -v -keystore "$KS" -storepass android -alias AndroidDebugKey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+  fi
+  "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$OUT/signed.apk" "$OUT/$APK_NAME"
+  mv "$OUT/signed.apk" "$OUT/$APK_NAME"
+fi
 if "$BT/zipalign" -c -P 16 4 "$OUT/$APK_NAME"; then
   echo "ZIPALIGN_16K_OK"
 else

@@ -247,7 +247,7 @@ jobs:
           retention-days: 14
 
       - name: Upload APK artifact
-        if: success()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: FreeCAD-${{ env.FREECAD_REF }}-android-arm64

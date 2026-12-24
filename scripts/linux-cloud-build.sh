@@ -448,6 +448,7 @@ fc_src() {
   git submodule update --init --recursive --depth 1 > "$WORK/log-fc-submodules.txt" 2>&1 || { log_tail "$WORK/log-fc-submodules.txt" 60; exit 1; }
   # Deterministic source stage: discard any edits from earlier runs (patch application and
   # libc++ source sweeps) before re-applying them, so a bad sweep can never persist in cache.
+  if [ ! -f "$FC_SRC/.fc_src_patched_v7" ]; then
   git checkout -- . 2>/dev/null || true
   git submodule foreach --quiet --recursive 'git checkout -- .' 2>/dev/null || true
   for p in 04-saf-file-dialog.patch 05-android-start-page.patch; do
@@ -502,6 +503,8 @@ if src != orig:
 else:
     print("Value.h already patched")
 PYEOF
+  touch "$FC_SRC/.fc_src_patched_v7"
+  fi
   echo "submodules: $(git submodule status | wc -l)"
 }
 
